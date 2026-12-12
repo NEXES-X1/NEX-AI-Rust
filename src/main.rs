@@ -424,7 +424,7 @@ fn parse_provider_token(provider:&str, value:&Value)->Option<String> {
         let content=value.pointer("choices.0.delta.content").or_else(||value.pointer("choices.0.message.content"));
         content.and_then(|v|v.as_str().map(str::to_string).or_else(||v.as_array().map(|parts|parts.iter().filter_map(|p|p.get("text").and_then(Value::as_str)).collect::<String>()))).map(|s|s)
     };
-    text.map(str::to_string)
+    text
 }
 fn parse_provider_usage(provider:&str,value:&Value)->(u64,u64) {
     if provider=="gemini" {(value.pointer("usageMetadata.promptTokenCount").and_then(Value::as_u64).unwrap_or(0),value.pointer("usageMetadata.candidatesTokenCount").and_then(Value::as_u64).unwrap_or(0))}
