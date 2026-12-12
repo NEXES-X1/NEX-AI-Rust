@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: nex-ai-rust
+    runtime: rust
+    plan: free
+    region: singapore
+    buildCommand: cargo build --release
+    startCommand: ./target/release/nex-ai-rust
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: RUST_LOG
+        value: nex_ai_rust=info,tower_http=info
