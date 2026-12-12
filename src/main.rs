@@ -405,7 +405,7 @@ fn build_provider_body(provider:&str,mid:&str,messages:&[Value],system:&str,temp
             } else {msgs.push(json!({"role":role,"content":message_text(m)}));}
         }
         let mut v=json!({"model":mid,"messages":msgs,"temperature":temperature,"max_tokens":max_tokens,"stream":stream});
-        if stream { v["stream_options"]=json!({"include_usage":true}); }
+        if stream && provider!="groq" { v["stream_options"]=json!({"include_usage":true}); }
         v
     }
 }
@@ -420,7 +420,10 @@ fn provider_headers(provider:&str,key:&str)->Result<ReqHeaderMap> {
 fn parse_provider_token(provider:&str, value:&Value)->Option<String> {
     let text=if provider=="gemini" {value.pointer("candidates.0.content.parts.0.text").and_then(Value::as_str)}
     else if provider=="anthropic" {value.pointer("delta.text").and_then(Value::as_str)}
-    else {value.pointer("choices.0.delta.content").and_then(Value::as_str).or_else(||value.pointer("choices.0.message.content").and_then(Value::as_str))};
+    else {
+        let content=value.pointer("choices.0.delta.content").or_else(||value.pointer("choices.0.message.content"));
+        content.and_then(|v|v.as_str().map(str::to_string).or_else(||v.as_array().map(|parts|parts.iter().filter_map(|p|p.get("text").and_then(Value::as_str)).collect::<String>()))).map(|s|s)
+    };
     text.map(str::to_string)
 }
 fn parse_provider_usage(provider:&str,value:&Value)->(u64,u64) {
