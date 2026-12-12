@@ -998,3 +998,2271 @@ function handleSessionRowClick(ev, id) {
 }
 
 async function askVaultPasswordDialog(create) {
+    return new Promise(resolve => {
+        const overlay = document.createElement('div'); overlay.className = 'nx-lock-overlay';
+        overlay.innerHTML = `<form class="nx-lock-dialog" role="dialog" aria-modal="true" aria-labelledby="nx-vault-title">
+          <div class="nx-lock-symbol"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg></div>
+          <h3 id="nx-vault-title">${create ? 'Create Locked Folder' : 'Unlock Locked Folder'}</h3>
+          <p>${create ? 'Choose a private folder password of 5 to 12 characters. Chats and their saved media stay encrypted and hidden until this folder is unlocked.' : 'Enter your Locked Folder password. The password stays in memory only while the folder is open.'}</p>
+          <label class="nx-lock-label">${create ? 'New folder password' : 'Folder password'}</label>
+          <input class="nx-lock-input" id="nx-vault-pw" type="password" minlength="5" maxlength="12" autocomplete="${create ? 'new-password' : 'current-password'}" required />
+          ${create ? '<label class="nx-lock-label">Confirm password</label><input class="nx-lock-input" id="nx-vault-confirm" type="password" minlength="5" maxlength="12" autocomplete="new-password" required />' : ''}
+          <div class="nx-lock-error" id="nx-vault-error" aria-live="polite"></div>
+          <div class="nx-lock-actions"><button type="button" class="nx-lock-cancel">Cancel</button><button type="submit" class="nx-lock-submit">${create ? 'Create folder' : 'Unlock folder'}</button></div>
+        </form>`;
+        const styles = document.createElement('style');
+        styles.textContent = `.nx-lock-overlay{position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.58);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:18px}.nx-lock-dialog{width:min(420px,100%);background:var(--panel,var(--bg2,#111));color:var(--t1,#f7f7f7);border:1px solid var(--b2,rgba(127,127,127,.28));border-radius:20px;padding:24px;box-shadow:0 24px 90px rgba(0,0,0,.45)}.nx-lock-symbol{width:46px;height:46px;border-radius:14px;background:var(--s2,rgba(100,150,255,.12));display:flex;align-items:center;justify-content:center;margin-bottom:15px}.nx-lock-symbol svg{width:24px;height:24px}.nx-lock-dialog h3{font-size:19px;margin:0 0 7px}.nx-lock-dialog p{font-size:13px;line-height:1.55;color:var(--t2,#999);margin:0 0 17px}.nx-lock-label{display:block;font-size:12px;color:var(--t2,#aaa);margin:10px 0 6px}.nx-lock-input{width:100%;height:44px;border:1px solid var(--b2,rgba(127,127,127,.3));border-radius:10px;background:var(--bg1,#080808);color:var(--t1,#fff);padding:0 12px;font:inherit;outline:none}.nx-lock-input:focus{border-color:var(--accent,#7297ff);box-shadow:0 0 0 3px rgba(100,140,255,.12)}.nx-lock-error{min-height:18px;color:#ef7474;font-size:12px;margin-top:8px}.nx-lock-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:16px}.nx-lock-actions button{border:1px solid var(--b2,rgba(127,127,127,.3));border-radius:10px;min-height:40px;padding:0 14px;background:transparent;color:inherit;font:inherit;cursor:pointer}.nx-lock-actions .nx-lock-submit{background:var(--t1,#fff);color:var(--bg0,#000);font-weight:650}`;
+        document.head.appendChild(styles); document.body.appendChild(overlay);
+        const form=overlay.querySelector('form'), pwEl=overlay.querySelector('#nx-vault-pw'), confirmEl=overlay.querySelector('#nx-vault-confirm'), err=overlay.querySelector('#nx-vault-error');
+        const finish=value=>{overlay.remove();styles.remove();resolve(value);};
+        overlay.querySelector('.nx-lock-cancel').addEventListener('click',()=>finish(null));
+        overlay.addEventListener('click',e=>{if(e.target===overlay)finish(null);});
+        form.addEventListener('submit',e=>{e.preventDefault();const pw=pwEl.value;if(pw.length<5||pw.length>12){err.textContent='Use 5 to 12 characters.';pwEl.focus();return;}if(create&&pw!==confirmEl.value){err.textContent='Passwords do not match.';confirmEl.value='';confirmEl.focus();return;}finish(create?{password:pw,confirmPassword:confirmEl.value}:pw);});
+        pwEl.addEventListener('keydown',e=>{if(e.key==='Escape')finish(null);});pwEl.focus();
+    });
+}
+async function toggleVaultFolder() {
+    if (S.busy) { toast('Wait for the current reply before locking or opening this folder.', 'warn'); return; }
+    if (vaultOpen) {
+        const leavingVault = !!(S.sd && S.sd.vaulted);
+        await api('vault_lock'); vaultOpen = false; vaultPassword = ''; unlockedChatPassword = '';
+        S.sessions = S.sessions.filter(s => !s.vaulted);
+        if (leavingVault) await newChat(); else renderHistory();
+        toast('Locked Folder closed.'); return;
+    }
+    if (!vaultExists) {
+        const c = await askVaultPasswordDialog(true); if (!c) return;
+        const d = await api('vault_create', c);
+        if (!d || !d.ok) { toast((d && d.error) || 'Could not create the folder.', 'err'); return; }
+        vaultExists = true; vaultOpen = true; vaultPassword = c.password; unlockedChatPassword = c.password;
+        S.sessions = Array.isArray(d.sessions) ? d.sessions : []; renderHistory(); toast('Locked Folder created and unlocked.'); return;
+    }
+    const pw = await askVaultPasswordDialog(false); if (pw === null) return;
+    const d = await api('vault_unlock', { password: pw });
+    if (!d || !d.ok) { toast((d && d.error) || 'Could not unlock the folder.', 'err'); return; }
+    vaultOpen = true; vaultPassword = pw; unlockedChatPassword = '';
+    S.sessions = Array.isArray(d.sessions) ? d.sessions : []; renderHistory(); toast('Locked Folder unlocked.');
+}
+async function moveSessionToVault(id) {
+    if (!vaultOpen || !vaultPassword) { toast('Unlock the Locked Folder first.', 'warn'); return; }
+    const meta = S.sessions.find(x => String(x.id) === String(id)); if (!meta || meta.vaulted) return;
+    let chatPassword = '';
+    if (meta.locked) { chatPassword = await askChatPasswordDialog('open'); if (chatPassword === null) return; }
+    const d = await api('vault_move_session', { sid:id, vaultPassword, chatPassword });
+    if (!d || !d.ok) { toast((d && d.error) || 'Could not move this chat.', 'err'); return; }
+    S.sessions = Array.isArray(d.sessions) ? d.sessions : S.sessions;
+    if (String(S.sid) === String(id) && S.sd) { S.sd.vaulted = true; S.sd.locked = true; unlockedChatPassword = vaultPassword; }
+    renderHistory(); toast('Chat moved into the Locked Folder and encrypted.');
+}
+
+async function newChat() {
+    if (S.busy) forceStopReply(true);
+    if (LIVE.active) stopGeminiLive(true);
+    stopReplyTTS(true);
+    unlockedChatPassword = (vaultOpen && vaultPassword) ? vaultPassword : '';
+    S.sid = null; S.sd = null;
+    updChatMeta();
+    $('vc').style.display = 'none'; $('vl').style.display = 'flex';
+    $('msgs').innerHTML = ''; $('lta').value = ''; $('cta').value = '';
+    clearPendingImage('l'); clearPendingImage('c'); updateComposerMode('l'); updateComposerMode('c');
+    stickyBottom = true; updateScrollBtn();
+    renderHistory();
+    closeSidebarMobile();
+}
+async function loadSession(id) {
+    if (S.busy) forceStopReply(true);
+    if (LIVE.active) stopGeminiLive(true);
+    const meta = S.sessions.find(x => String(x.id) === String(id));
+    // Vault rows are visible only while the folder is open; use its volatile key.
+    // Ordinary individually-locked chats still request their own password.
+    unlockedChatPassword = '';
+    let pw = '';
+    if (meta && meta.vaulted) {
+        if (!vaultOpen || !vaultPassword) { toast('Unlock the Locked Folder first.', 'warn'); return; }
+        pw = vaultPassword;
+    } else if (meta && meta.locked) {
+        pw = await askChatPasswordDialog('open');
+        if (pw === null) return;
+    }
+    stopReplyTTS(true);
+    const data = { sid: id };
+    if (pw) data.chatPassword = pw;
+    const d = await api('load_session', data);
+    if (!d || d.error) { toast((d && d.error) || 'Could not load chat', 'err'); return; }
+    S.sid = id; S.sd = d;
+    unlockedChatPassword = (d.locked || d.vaulted) ? pw : '';
+    goChat();
+    stickyBottom = true;
+    $('msgs').innerHTML = '';
+    (d.msgs || []).forEach((m, i) => appendMsg(m, i));
+    renderHistory(); updChatMeta();
+    closeSidebarMobile();
+}
+async function askChatPasswordDialog(mode) {
+    const isLock = mode === 'lock';
+    return new Promise(resolve => {
+        const overlay = document.createElement('div');
+        overlay.className = 'nx-lock-overlay';
+        overlay.innerHTML = `<form class="nx-lock-dialog" role="dialog" aria-modal="true" aria-labelledby="nx-lock-title">
+          <div class="nx-lock-symbol"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg></div>
+          <h3 id="nx-lock-title">${isLock ? 'Encrypt this chat' : 'Unlock encrypted chat'}</h3>
+          <p>${isLock ? 'Choose a password with at least 4 characters. You must remember it: there is no recovery/reset for a forgotten chat password.' : 'Enter the password for this chat. It is never saved in browser storage.'}</p>
+          <label class="nx-lock-label">${isLock ? 'New chat password' : 'Chat password'}</label>
+          <input class="nx-lock-input" id="nx-lock-pw" type="password" minlength="${isLock ? 4 : 1}" maxlength="1024" autocomplete="${isLock ? 'new-password' : 'current-password'}" required />
+          ${isLock ? '<label class="nx-lock-label">Confirm password</label><input class="nx-lock-input" id="nx-lock-confirm" type="password" minlength="4" maxlength="1024" autocomplete="new-password" required />' : ''}
+          <div class="nx-lock-error" id="nx-lock-error" aria-live="polite"></div>
+          <div class="nx-lock-actions"><button type="button" class="nx-lock-cancel">Cancel</button><button type="submit" class="nx-lock-submit">${isLock ? 'Encrypt & lock' : 'Unlock chat'}</button></div>
+        </form>`;
+        const styles = document.createElement('style');
+        styles.textContent = `.nx-lock-overlay{position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.58);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:18px}.nx-lock-dialog{width:min(420px,100%);background:var(--panel,var(--bg2,#111));color:var(--t1,#f7f7f7);border:1px solid var(--b2,rgba(127,127,127,.28));border-radius:20px;padding:24px;box-shadow:0 24px 90px rgba(0,0,0,.45)}.nx-lock-symbol{width:46px;height:46px;border-radius:14px;background:var(--s2,rgba(100,150,255,.12));display:flex;align-items:center;justify-content:center;margin-bottom:15px}.nx-lock-symbol svg{width:24px;height:24px}.nx-lock-dialog h3{font-size:19px;margin:0 0 7px}.nx-lock-dialog p{font-size:13px;line-height:1.55;color:var(--t2,#999);margin:0 0 17px}.nx-lock-label{display:block;font-size:12px;color:var(--t2,#aaa);margin:10px 0 6px}.nx-lock-input{width:100%;height:44px;border:1px solid var(--b2,rgba(127,127,127,.3));border-radius:10px;background:var(--bg1,#080808);color:var(--t1,#fff);padding:0 12px;font:inherit;outline:none}.nx-lock-input:focus{border-color:var(--accent,#7297ff);box-shadow:0 0 0 3px rgba(100,140,255,.12)}.nx-lock-error{min-height:18px;color:#ef7474;font-size:12px;margin-top:8px}.nx-lock-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:16px}.nx-lock-actions button{border:1px solid var(--b2,rgba(127,127,127,.3));border-radius:10px;min-height:40px;padding:0 14px;background:transparent;color:inherit;font:inherit;cursor:pointer}.nx-lock-actions .nx-lock-submit{background:var(--t1,#fff);color:var(--bg0,#000);font-weight:650}`;
+        document.head.appendChild(styles); document.body.appendChild(overlay);
+        const form = overlay.querySelector('form'), pwEl = overlay.querySelector('#nx-lock-pw'), confirmEl = overlay.querySelector('#nx-lock-confirm'), err = overlay.querySelector('#nx-lock-error');
+        const finish = value => { overlay.remove(); styles.remove(); resolve(value); };
+        overlay.querySelector('.nx-lock-cancel').addEventListener('click', () => finish(null));
+        overlay.addEventListener('click', e => { if (e.target === overlay) finish(null); });
+        form.addEventListener('submit', e => {
+            e.preventDefault(); const pw = pwEl.value;
+            if (isLock && pw.length < 4) { err.textContent = 'Use at least 4 characters.'; pwEl.focus(); return; }
+            if (isLock && pw !== confirmEl.value) { err.textContent = 'Passwords do not match.'; confirmEl.value = ''; confirmEl.focus(); return; }
+            finish(isLock ? { password: pw, confirmPassword: confirmEl.value } : pw);
+        });
+        pwEl.addEventListener('keydown', e => { if (e.key === 'Escape') finish(null); });
+        pwEl.focus();
+    });
+}
+async function toggleSessionLock(id) {
+    if (S.busy) { toast('Wait for the current reply before changing chat encryption.', 'warn'); return; }
+    const meta = S.sessions.find(x => String(x.id) === String(id)); if (!meta) return;
+    if (meta.vaulted) { toast('This chat is protected by the Locked Folder. Close the folder to hide it.', 'warn'); return; }
+    if (meta.locked) {
+        const pw = await askChatPasswordDialog('open'); if (pw === null) return;
+        const d = await api('unlock_session', { sid: id, password: pw });
+        if (!d || !d.ok) { toast((d && d.error) || 'Could not unlock chat.', 'err'); return; }
+        meta.locked = false; meta.title = d.title || meta.title;
+        if (String(S.sid) === String(id)) { unlockedChatPassword = ''; if (S.sd) S.sd.locked = false; }
+        renderHistory(); toast('Chat decrypted and unlocked.');
+        if (d.storage) updateStorageMeter(d.storage);
+    } else {
+        const credentials = await askChatPasswordDialog('lock'); if (!credentials) return;
+        const d = await api('lock_session', { sid: id, password: credentials.password, confirmPassword: credentials.confirmPassword });
+        if (!d || !d.ok) { toast((d && d.error) || 'Could not encrypt chat.', 'err'); return; }
+        meta.locked = true; meta.title = 'Locked chat';
+        if (String(S.sid) === String(id)) { unlockedChatPassword = credentials.password; if (S.sd) S.sd.locked = true; }
+        renderHistory(); toast(String(S.sid) === String(id) ? 'Chat is encrypted on the server; it remains open until you switch away or reload.' : 'Chat encrypted and locked.');
+        if (d.storage) updateStorageMeter(d.storage);
+    }
+}
+async function renameSession(id) {
+    if (S.busy) { toast('Wait for the current reply to finish before editing chat history.', 'warn'); return; }
+    const s = S.sessions.find(x => x.id === id); if (!s) return;
+    let chatPassword = '';
+    let currentTitle = s.title;
+    if (s.vaulted) {
+        if (!vaultOpen || !vaultPassword) { toast('Unlock the Locked Folder first.', 'warn'); return; }
+        chatPassword = vaultPassword;
+        const opened = await api('load_session', { sid:id, chatPassword });
+        if (!opened || opened.error) { toast((opened && opened.error) || 'Could not verify the folder password.', 'err'); return; }
+        currentTitle = opened.title || 'Chat';
+    } else if (s.locked) {
+        chatPassword = await askChatPasswordDialog('open');
+        if (chatPassword === null) return;
+        const opened = await api('load_session', { sid: id, chatPassword });
+        if (!opened || opened.error) { toast((opened && opened.error) || 'Could not verify the chat password.', 'err'); return; }
+        currentTitle = opened.title || 'Chat';
+    }
+    const t = prompt('Rename chat', currentTitle); if (t === null) return;
+    const req = { sid: id, title: t };
+    if (chatPassword) req.chatPassword = chatPassword;
+    const d = await api('rename_session', req);
+    if (d && d.ok) { if (!s.locked) s.title = d.title; renderHistory(); toast('Chat renamed.'); }
+    else if (d && d.error) toast(d.error, 'err');
+}
+async function pinSession(id) {
+    if (S.busy) { toast('Wait for the current reply to finish before editing chat history.', 'warn'); return; }
+    const d = await api('pin_session', { sid: id }); if (!d || d.error) return;
+    const s = S.sessions.find(x => x.id === id); if (s) s.pinned = d.pinned;
+    renderHistory();
+}
+function showAppConfirm(options = {}) {
+    const title = String(options.title || 'Please confirm');
+    const message = String(options.message || 'Are you sure you want to continue?');
+    const confirmText = String(options.confirmText || 'Confirm');
+    const cancelText = String(options.cancelText || 'Cancel');
+    const danger = options.danger !== false;
+    const previousFocus = document.activeElement;
+
+    return new Promise(resolve => {
+        const overlay = document.createElement('div');
+        overlay.className = 'modal-ov show';
+        overlay.style.zIndex = '10000';
+        overlay.setAttribute('role', 'presentation');
+
+        const dialog = document.createElement('div');
+        dialog.className = 'modal-box';
+        dialog.style.width = 'min(420px,100%)';
+        dialog.setAttribute('role', 'alertdialog');
+        dialog.setAttribute('aria-modal', 'true');
+        dialog.setAttribute('aria-label', title);
+
+        const header = document.createElement('div');
+        header.className = 'modal-hd';
+        const heading = document.createElement('h3');
+        heading.textContent = title;
+        header.appendChild(heading);
+
+        const body = document.createElement('div');
+        body.className = 'm-body';
+        const copy = document.createElement('p');
+        copy.textContent = message;
+        copy.style.cssText = 'color:var(--t2);font-size:13px;line-height:1.7;overflow-wrap:anywhere';
+        body.appendChild(copy);
+
+        const actions = document.createElement('div');
+        actions.style.cssText = 'display:flex;justify-content:flex-end;gap:9px;flex-wrap:wrap;margin-top:22px';
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'btn btn-s';
+        cancel.textContent = cancelText;
+        const accept = document.createElement('button');
+        accept.type = 'button';
+        accept.className = 'btn';
+        accept.textContent = confirmText;
+        accept.style.cssText = danger
+            ? 'background:var(--err);color:#190707;border:1px solid var(--err);font-weight:650'
+            : 'background:var(--t1);color:var(--bg0);font-weight:650';
+        actions.append(cancel, accept);
+        body.appendChild(actions);
+        dialog.append(header, body);
+        overlay.appendChild(dialog);
+        document.body.appendChild(overlay);
+
+        let settled = false;
+        const finish = value => {
+            if (settled) return;
+            settled = true;
+            document.removeEventListener('keydown', onKeyDown, true);
+            overlay.remove();
+            if (previousFocus && typeof previousFocus.focus === 'function' && previousFocus.isConnected) previousFocus.focus();
+            resolve(value);
+        };
+        const onKeyDown = event => {
+            if (event.key === 'Escape') { event.preventDefault(); finish(false); return; }
+            if (event.key === 'Tab') {
+                const focusable = [cancel, accept];
+                const index = focusable.indexOf(document.activeElement);
+                if (event.shiftKey && index <= 0) { event.preventDefault(); accept.focus(); }
+                else if (!event.shiftKey && index === focusable.length - 1) { event.preventDefault(); cancel.focus(); }
+            }
+        };
+        cancel.addEventListener('click', () => finish(false));
+        accept.addEventListener('click', () => finish(true));
+        overlay.addEventListener('click', event => { if (event.target === overlay) finish(false); });
+        document.addEventListener('keydown', onKeyDown, true);
+        cancel.focus();
+    });
+}
+
+async function deleteSession(id) {
+    if (S.busy) { toast('Wait for the current reply to finish before deleting chat history.', 'warn'); return; }
+    const confirmed = await showAppConfirm({
+        title: 'Delete this chat?',
+        message: 'This chat and its saved messages will be permanently deleted. This action cannot be undone.',
+        confirmText: 'Delete',
+        cancelText: 'Cancel',
+        danger: true
+    });
+    if (!confirmed) return;
+    const before = S.sessions.slice(), wasCurrent = String(S.sid || '') === String(id);
+    // Optimistic: remove it from the list right away; put it back only if the server really failed.
+    S.sessions = S.sessions.filter(x => String(x.id) !== String(id));
+    if (wasCurrent) newChat(); else renderHistory();
+    const result = await api('delete_session', { sid: id });
+    if (!result || !result.ok) {
+        S.sessions = before; renderHistory();
+        toast((result && result.error) || 'Could not delete this chat. It is still on the server.', 'err');
+        return;
+    }
+    if (result.storage) updateStorageMeter(result.storage);
+    else refreshStorageMeter();
+}
+function goChat() { $('vl').style.display = 'none'; $('vc').style.display = 'flex'; }
+function updChatMeta() {
+    const m = getM(); const bar = $('chatMeta');
+    if (bar && m) {
+        const chips = [`<span class="meta-chip">${E(m.name)}</span>`];
+                bar.innerHTML = chips.join('');
+    }
+    const tb = $('chatTitleTb'); if (tb) tb.textContent = (S.sd && S.sd.title) || (S.sid ? 'NEX AI' : 'New Chat');
+}
+
+/* ---------------------------------------------------------------- model helpers */
+function sortedModels() { return S.models.slice().sort((a, b) => (a.order || 0) - (b.order || 0)); }
+function getM() { return S.models.find(m => m.id === S.active) || null; }
+function firstUsableKey(provider) {
+    if (provider === 'puter' || provider === 'pollinations') return VIRTUAL_KEY;
+    const ks = (S.apiKeys[provider] || []).filter(k => k.hasKey);
+    return ks[0] || null;
+}
+function getKeyForModel(m) {
+    if (!m) return null;
+    if (m.provider === 'puter' || m.provider === 'pollinations') return VIRTUAL_KEY;
+    if (S.activeKey && S.activeKey !== 'auto') {
+        const ks = S.apiKeys[m.provider] || [];
+        const found = ks.find(k => k.id === S.activeKey);
+        if (found) return found;
+    }
+    return firstUsableKey(m.provider) ? { id: 'auto', name: 'Automatic', hasKey: true } : null;
+}
+function resolveModelLogo(m, depth = 0) {
+    if (!m || depth > 6) return '';
+    if (m.logoAssetId) return safeLogoUrl(BACKEND + '?model_image=' + encodeURIComponent(String(m.logoAssetId)));
+    const own = safeLogoUrl(m.logo); if (own) return own;
+    if (m.logoRef) { const source = (S.models || []).find(x => String(x.id) === String(m.logoRef)); if (source && source !== m) return resolveModelLogo(source, depth + 1); }
+    return '';
+}
+const modelLogoHtml = m => {
+    if (!m) return '';
+    const logo = resolveModelLogo(m);
+    if (logo) return `<img class="model-logo" src="${E(logo)}" alt="" loading="lazy" referrerpolicy="no-referrer">`;
+    return `<span class="model-logo-fallback">${E((m.name || '?').charAt(0).toUpperCase())}</span>`;
+};
+const VISION_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><rect x="7" y="7" width="10" height="10" rx="2"/><circle cx="10" cy="10" r="1"/><path d="m8 15 2.7-2.7L13 14l1.5-1.5L17 15"/></svg>';
+const AUTO_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>';
+
+function updBtns() {
+    const m = getM(); const label = m ? m.name : 'Select Model';
+    ['l-model-txt', 'c-model-txt'].forEach(id => { const el = $(id); if (el) el.textContent = label; });
+    ['l-model-logo', 'c-model-logo'].forEach(id => { const el = $(id); if (el) el.innerHTML = m ? modelLogoHtml(m) : ''; });
+    const kEl = $('kp-txt');
+    if (kEl) {
+        if (!m) kEl.textContent = 'Select Key';
+        else if (m.provider === 'puter') kEl.textContent = 'Puter Cloud';
+        else if (S.activeKey === 'auto' || !S.activeKey) kEl.textContent = 'Automatic';
+        else { const k = (S.apiKeys[m.provider] || []).find(x => x.id === S.activeKey); kEl.textContent = k ? k.name : 'Automatic'; }
+    }
+    updChatMeta();
+    const toolButtons = { search: ['l-search-btn', 'c-search-btn'], scrape: ['l-scrape-btn', 'c-scrape-btn'], imageSearch: ['l-imgsearch-btn', 'c-imgsearch-btn'] };
+    Object.entries(toolButtons).forEach(([name, ids]) => ids.forEach(id => $(id)?.classList.toggle('on', !!S.tools[name])));
+    updateComposerMode('l'); updateComposerMode('c');
+}
+// Per-model overrides are saved by the Rust server, not browser storage.
+const MODEL_OVERRIDES_KEY = 'neox_model_overrides_v1';
+function clampNum(v, min, max) { v = parseInt(v, 10); if (!v || isNaN(v)) return min; return Math.max(min, Math.min(max, v)); }
+function loadModelOverrides() { return (S.settings && S.settings.modelOverrides && typeof S.settings.modelOverrides === 'object') ? S.settings.modelOverrides : {}; }
+function getModelOverride(modelId) { return modelId ? (loadModelOverrides()[modelId] || {}) : {}; }
+function setModelOverride(modelId, patch) {
+    if (!modelId) return;
+    const all = Object.assign({}, loadModelOverrides());
+    all[modelId] = Object.assign({}, all[modelId], patch);
+    S.settings.modelOverrides = all;
+}
+function clearModelOverrideKey(modelId, key) {
+    if (!modelId) return;
+    const all = Object.assign({}, loadModelOverrides());
+    if (all[modelId]) { delete all[modelId][key]; if (!Object.keys(all[modelId]).length) delete all[modelId]; }
+    S.settings.modelOverrides = all;
+}
+function migrateLegacyModelOverrides() {
+    // Nothing is kept on this device any more: only clear keys older versions may have left behind.
+    try { localStorage.removeItem(MODEL_OVERRIDES_KEY); localStorage.removeItem('neox_theme'); } catch (_) {}
+}
+function resolveMaxTokens(model) {
+    const ov = getModelOverride(model?.id);
+    if (ov.maxTokens) return clampNum(ov.maxTokens, 200, 200000);
+    if (model?.maxOutputTokens) return clampNum(model.maxOutputTokens, 200, 200000);
+    return clampNum(S.settings.maxTokens || 2048, 200, 200000);
+}
+function resolveContextWindow(model) {
+    const ov = getModelOverride(model?.id);
+    if (ov.contextWindow) return clampNum(ov.contextWindow, 1, 200);
+    if (model?.contextWindow) return clampNum(model.contextWindow, 1, 200);
+    return clampNum(S.settings.contextWindow || 10, 1, 200);
+}
+function onMtokNumInput() { $('setMaxTok').value = clampNum($('mtokVal').value, 200, 200000); }
+function onCtxNumInput() { $('setCtx').value = clampNum($('ctxVal').value, 1, 200); }
+function resetModelOverride(key) {
+    const m = getM(); if (!m) return;
+    clearModelOverrideKey(m.id, key);
+    fire('save_user_settings', { settings: { modelOverrides: S.settings.modelOverrides || {} } });
+    if (key === 'maxTokens') { const v = m.maxOutputTokens || S.settings.maxTokens || 2048; $('setMaxTok').value = v; $('mtokVal').value = v; }
+    if (key === 'contextWindow') { const v = m.contextWindow || S.settings.contextWindow || 10; $('setCtx').value = v; $('ctxVal').value = v; }
+    refreshModelHints();
+    toast('Back to default for ' + m.name, 'suc');
+}
+function refreshModelHints() {
+    const m = getM();
+    const mtokHint = $('mtokModelHint'), ctxHint = $('ctxModelHint');
+    if (!m) { if (mtokHint) mtokHint.textContent = ''; if (ctxHint) ctxHint.textContent = ''; return; }
+    const mOv = getModelOverride(m.id);
+    if (mtokHint) mtokHint.textContent = mOv.maxTokens ? `Your setting for ${m.name}` : (m.maxOutputTokens ? `${m.name}'s default (admin-set)` : 'App default');
+    if (ctxHint) ctxHint.textContent = mOv.contextWindow ? `Your setting for ${m.name}` : (m.contextWindow ? `${m.name}'s default (admin-set)` : 'App default');
+}
+function pickModel(id) {
+    if (S.busy) forceStopReply(true);
+    if (LIVE.active) stopGeminiLive(true);
+    S.active = id; closeModelDD(); updBtns();
+    fire('save_user_settings', { settings: {}, active: id });
+    if (currentSTab === 'controls') hydrateSettingsUI();
+}
+function pickKey(id) {
+    if (S.busy) forceStopReply(true);
+    if (LIVE.active) stopGeminiLive(true);
+    S.activeKey = id; closeKeyDD(); updBtns();
+    fire('save_user_settings', { settings: {}, activeKey: id });
+}
+
+/* ---------------------------------------------------------------- model dropdown (split / list) + positioning fix */
+function buildModelDDHtml() {
+    const mode = S.settings.modelSelectionType || 'split';
+    const rows = sortedModels();
+    if (!rows.length) return '<div class="dd-empty">No models configured yet — ask the admin to add one.</div>';
+    if (mode === 'list') return rows.map(m => modelDDItemHtml(m, true)).join('');
+    let h = '';
+    TIERS.forEach(tier => {
+        const ms = rows.filter(m => (m.tier || 'pro') === tier);
+        if (!ms.length) return;
+        h += `<div class="dd-cat">${E(TIER_LABELS[tier] || tier)}</div>` + ms.map(m => modelDDItemHtml(m, false)).join('');
+    });
+    return h || '<div class="dd-empty">No models configured yet</div>';
+}
+function modelDDItemHtml(m, showTag) {
+    const k = firstUsableKey(m.provider);
+    const noKey = m.provider !== 'puter' && !k;
+    const tag = showTag && m.tier === 'pro' ? `<span class="list-tag tag-pro">${E(TIER_LABELS.pro)}</span>` : showTag && m.tier === 'max' ? `<span class="list-tag tag-max">${E(TIER_LABELS.max)}</span>` : '';
+    return `<div class="dd-it${m.id === S.active ? ' sel' : ''}" onclick="pickModel('${m.id}')">${modelLogoHtml(m)}<span class="dd-n">${E(m.name)}</span>${m.vision ? `<span class="vis-badge">${VISION_SVG}</span>` : ''}${tag}${noKey ? '<span class="dd-nokey">no key</span>' : ''}</div>`;
+}
+let modelDDAnchor = null;
+function closeModelDD() { const dd = $('model-main-dd'); dd.classList.remove('show'); dd.style.display = ''; modelDDAnchor = null; }
+function closeKeyDD() { const d = $('key-dd'); if (d) d.classList.remove('show'); }
+function toggleModelDD(anchorId) {
+    const dd = $('model-main-dd');
+    closeKeyDD();
+    if (dd.classList.contains('show') && modelDDAnchor === anchorId) { closeModelDD(); return; }
+    modelDDAnchor = anchorId;
+    dd.innerHTML = buildModelDDHtml();
+    const btn = $(anchorId);
+    if (btn) {
+        // Measure the REAL rendered size before deciding where to place it, instead of
+        // guessing — this is what keeps the panel fully on-screen whether it's opened
+        // from the vertically-centred landing box or the bottom chat bar.
+        dd.style.visibility = 'hidden';
+        dd.style.display = 'block';
+        dd.style.maxHeight = '';
+        const r = btn.getBoundingClientRect();
+        const realW = dd.offsetWidth;
+        const spaceAbove = r.top - 12, spaceBelow = window.innerHeight - r.bottom - 12;
+        const openAbove = spaceAbove >= spaceBelow;
+        const avail = Math.max(140, openAbove ? spaceAbove : spaceBelow);
+        dd.style.maxHeight = Math.min(avail, window.innerHeight * 0.7) + 'px';
+        dd.style.left = Math.max(8, Math.min(r.left, window.innerWidth - realW - 8)) + 'px';
+        dd.style.width = Math.min(300, Math.max(220, r.width)) + 'px';
+        dd.style.minWidth = '0';
+        dd.style.maxWidth = 'calc(100vw - 16px)';
+        if (openAbove) { dd.style.bottom = (window.innerHeight - r.top + 6) + 'px'; dd.style.top = 'auto'; }
+        else { dd.style.top = (r.bottom + 6) + 'px'; dd.style.bottom = 'auto'; }
+        dd.style.visibility = 'visible';
+    }
+    dd.classList.add('show');
+}
+function renderKeyDD() {
+    const m = getM();
+    if (!m) return '<div class="dd-note">Pick a model first.</div>';
+    if (m.provider === 'puter') return `<div class="dd-it sel">${E(VIRTUAL_KEY.name)}</div><div class="dd-note">Runs in your browser — no API key needed.</div>`;
+    const keys = (S.apiKeys[m.provider] || []).filter(k => k.hasKey);
+    let h = `<div class="dd-it${(S.activeKey === 'auto' || !S.activeKey) ? ' sel' : ''}" onclick="pickKey('auto')"><span class="auto-ic">${AUTO_SVG}</span><span class="dd-n">Automatic</span><span class="dd-note-sm">rotates keys</span></div>`;
+    if (keys.length) h += keys.map(k => `<div class="dd-it${S.activeKey === k.id ? ' sel' : ''}" onclick="pickKey('${k.id}')"><span style="width:18px"></span><span class="dd-n">${E(k.name)}</span></div>`).join('');
+    else h += `<div class="dd-note">No keys yet — ask the admin to add one.</div>`;
+    return h;
+}
+function toggleKeyDD() {
+    const dd = $('key-dd');
+    closeModelDD(); closeTtsDD();
+    if (dd.classList.contains('show')) { closeKeyDD(); return; }
+    dd.innerHTML = renderKeyDD();
+    dd.classList.add('show');
+}
+function globalDocClick(e) {
+    if (!e.target.closest('#sbList .sb-item')) { closeSessionActions(); suppressSessionClickId = null; }
+    if (!e.target.closest('#model-main-dd') && !e.target.closest('#l-model-btn') && !e.target.closest('#c-model-btn')) closeModelDD();
+    // composedPath() is read at click time, so a menu that re-renders itself (replacing the clicked item) still counts as "inside".
+    const path = (e.composedPath && e.composedPath()) || [];
+    const inside = (id, id2) => path.some(n => n && (n.id === id || n.id === id2)) || !!(e.target.closest && (e.target.closest('#' + id) || e.target.closest('#' + id2)));
+    if (!inside('key-dd', 'key-btn')) closeKeyDD();
+    if (!inside('tts-dd', 'tts-btn')) closeTtsDD();
+}
+
+/* ---------------------------------------------------------------- tools (search / scrape / image search) */
+function toggleTool(name) {
+    if (S.busy) { toast('Wait for the current reply to finish before changing tools.', 'warn'); return; }
+    S.tools[name] = !S.tools[name];
+    const map = { search: ['l-search-btn', 'c-search-btn'], scrape: ['l-scrape-btn', 'c-scrape-btn'], imageSearch: ['l-imgsearch-btn', 'c-imgsearch-btn'] };
+    (map[name] || []).forEach(id => $(id)?.classList.toggle('on', !!S.tools[name]));
+    if (name === 'search') {
+        toast(S.tools.search ? 'Web Search enabled' : 'Web Search disabled', 'suc');
+    }
+    updChatMeta();
+}
+function quickFill(text) { $('lta').value = text; $('lta').focus(); autoGrow($('lta')); updateComposerMode('l'); }
+
+/* ---------------------------------------------------------------- image attach (vision input) */
+const pending = { l: { data: null, mime: null, name: null }, c: { data: null, mime: null, name: null } };
+function handleFileSelect(input, side) {
+    const f = input.files[0]; if (!f) return;
+    if (!/^image\//i.test(f.type || '')) { handleMediaSelect(f, side); input.value = ''; return; }
+    if (!['image/png','image/jpeg','image/jpg','image/gif','image/webp','image/avif'].includes(String(f.type || '').toLowerCase())) { toast('Please choose a PNG, JPEG, GIF, WebP or AVIF image.', 'err'); input.value = ''; return; }
+    if (f.size > 8 * 1024 * 1024) { toast('Image too large (max 8MB)', 'err'); input.value = ''; return; }
+    const r = new FileReader();
+    r.onload = () => {
+        const dataUrl = r.result;
+        pending[side] = { data: dataUrl.split(',')[1], mime: f.type, name: f.name };
+        const row = $(side === 'l' ? 'lImgRow' : 'cImgRow');
+        row.innerHTML = `<div class="img-preview"><img src="${dataUrl}"><span class="rm" onclick="clearPendingImage('${side}')">×</span></div>`;
+        updateComposerMode(side);
+    };
+    r.readAsDataURL(f);
+    input.value = '';
+}
+const pendingMedia = { l: null, c: null };
+const MEDIA_EXT = /\.(mp4|m4v|webm|mov|ogv|pdf|txt|md|csv|json|docx|xlsx|pptx)$/i;
+function fmtMB(mb) { mb = Number(mb) || 0; return mb >= 1024 ? (mb / 1024).toFixed(mb >= 10240 ? 0 : 1) + ' GB' : mb.toFixed(mb < 10 ? 2 : 1) + ' MB'; }
+function fmtBytes(n) { n = Number(n) || 0; return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
+function handleMediaSelect(f, side) {
+    const nm = String(f.name || 'file');
+    if (!MEDIA_EXT.test(nm) && !/^video\//i.test(f.type || '')) { toast('Supported: images, videos (MP4, WebM, MOV), PDF, TXT, MD, CSV, JSON, DOCX, XLSX, PPTX.', 'err'); return; }
+    if (f.size > 25 * 1024 * 1024) { toast('File too large (max 25 MB).', 'err'); return; }
+    clearPendingImage(side);
+    const isVideo = /^video\//i.test(f.type || '') || /\.(mp4|m4v|webm|mov|ogv)$/i.test(nm);
+    const url = isVideo ? URL.createObjectURL(f) : '';
+    pendingMedia[side] = { file: f, name: nm, kind: isVideo ? 'video' : 'file', url };
+    const row = $(side === 'l' ? 'lImgRow' : 'cImgRow');
+    if (row) row.innerHTML = isVideo
+        ? `<div class="img-preview"><video src="${E(url)}" muted playsinline preload="metadata"></video><span class="rm" onclick="clearPendingImage('${side}')">×</span></div>`
+        : `<div class="img-preview file-prev"><span>📎</span><span class="fp-name">${E(nm.length > 26 ? nm.slice(0, 23) + '…' : nm)}</span><span class="rm" onclick="clearPendingImage('${side}')">×</span></div>`;
+    updateComposerMode(side);
+}
+function clearPendingMedia(side) {
+    const pm = pendingMedia[side];
+    if (pm && pm.url) { try { URL.revokeObjectURL(pm.url); } catch (_) {} }
+    pendingMedia[side] = null;
+}
+async function uploadMediaFile(pm) {
+    const chip = document.createElement('div'); chip.className = 'upload-chip'; chip.textContent = 'Uploading 0%'; document.body.appendChild(chip);
+    const CH = 1024 * 1024, n = Math.max(1, Math.ceil(pm.file.size / CH));
+    const uid = Array.from(crypto.getRandomValues(new Uint8Array(12))).map(b => b.toString(16).padStart(2, '0')).join('');
+    let result = null;
+    try {
+        for (let i = 0; i < n; i++) {
+            const blob = pm.file.slice(i * CH, Math.min(pm.file.size, (i + 1) * CH));
+            let d = null, lastErr = '';
+            for (let attempt = 0; attempt < 3 && !(d && d.ok); attempt++) {
+                try {
+                    const fd = new FormData();
+                    fd.append('action', 'upload_chunk'); fd.append('uid', uid); fd.append('i', String(i)); fd.append('n', String(n)); fd.append('name', pm.name);
+                    fd.append('sid', S.sid || ''); if (vaultOpen && vaultPassword) fd.append('vaultPassword', vaultPassword);
+                    fd.append('file', blob, 'chunk.bin');
+                    const res = await fetch('/upload', { method: 'POST', credentials: 'same-origin', body: fd });
+                    const txt = await res.text(); d = null;
+                    try { d = JSON.parse(txt); } catch (_) { lastErr = 'The server sent an unexpected reply (HTTP ' + res.status + ').'; }
+                    if (d && d.error) { lastErr = d.error; if ([401, 413, 415, 507].includes(res.status)) break; d = null; }
+                } catch (_) { lastErr = 'Network error while uploading.'; d = null; }
+            }
+            if (!d || !d.ok) { toast(lastErr || 'Upload failed.', 'err'); return null; }
+            chip.textContent = 'Uploading ' + Math.round((i + 1) * 100 / n) + '%';
+            if (d.done) result = d;
+        }
+    } finally { chip.remove(); }
+    if (!result) { toast('The upload did not finish. Please try again.', 'err'); return null; }
+    return { file: result.file, name: result.name || pm.name, mime: result.mime, kind: result.kind, bytes: result.bytes };
+}
+const UPLOAD_NAME_RE = /^up_\d{8}_[a-f0-9]{18}\.[a-z0-9]{2,5}$/;
+function attachmentsHtml(m) {
+    if (!Array.isArray(m.attachments)) return '';
+    return m.attachments.map(a => {
+        if (!a || !UPLOAD_NAME_RE.test(String(a.file || ''))) return '';
+        const src = BACKEND + '?upload=' + encodeURIComponent(a.file);
+        if (a.kind === 'video') return `<video class="msg-video" controls playsinline preload="metadata" src="${E(src)}"></video>`;
+        if (a.kind === 'image') return `<img class="msg-img" src="${E(src)}&w=720" loading="lazy" alt="Attached image">`;
+        return `<a class="msg-file" href="${E(src)}" target="_blank" rel="noopener noreferrer"><span>📎</span><span class="mf-name">${E(a.name || 'File')}</span><small>${E(fmtBytes(a.bytes))}</small></a>`;
+    }).join('');
+}
+function handlePastedImage(file, side) {
+    if (!file || !['image/png','image/jpeg','image/jpg','image/gif','image/webp','image/avif'].includes(String(file.type || '').toLowerCase())) { toast('Paste a PNG, JPEG, GIF, WebP or AVIF image.', 'warn'); return; }
+    if (file.size > 8 * 1024 * 1024) { toast('Pasted image is too large (max 8 MB)', 'err'); return; }
+    const r = new FileReader();
+    r.onload = () => {
+        const dataUrl = String(r.result || '');
+        pending[side] = { data: dataUrl.split(',')[1], mime: file.type || 'image/png', name: file.name || 'pasted-image' };
+        const row = $(side === 'l' ? 'lImgRow' : 'cImgRow');
+        if (row) row.innerHTML = `<div class="img-preview"><img src="${dataUrl}"><span class="rm" onclick="clearPendingImage('${side}')">×</span></div>`;
+        updateComposerMode(side);
+        toast('Image pasted and attached', 'suc');
+    };
+    r.readAsDataURL(file);
+}
+['lta','cta'].forEach(id => $(id)?.addEventListener('paste', e => {
+    const side = id === 'lta' ? 'l' : 'c';
+    const items = Array.from(e.clipboardData?.items || []);
+    const imageItem = items.find(item => item.type && item.type.startsWith('image/'));
+    if (imageItem) { e.preventDefault(); handlePastedImage(imageItem.getAsFile(), side); }
+}));
+function clearPendingImage(side) { clearPendingMedia(side); pending[side] = { data: null, mime: null, name: null }; const row = $(side === 'l' ? 'lImgRow' : 'cImgRow'); if (row) row.innerHTML = ''; updateComposerMode(side); }
+
+/* ---------------------------------------------------------------- message rendering */
+function mdToHtml(text) {
+    let t = E(text || '');
+    t = t.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => `<pre><code>${code.replace(/\n$/, '')}</code><button class="code-copy" onclick="copyCode(this)">Copy</button></pre>`);
+    t = t.replace(/`([^`]+)`/g, '<code>$1</code>');
+    t = t.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/\*([^*]+)\*/g, '<i>$1</i>');
+    t = t.split(/\n{2,}/).map(p => p.startsWith('<pre>') ? p : `<p>${p.replace(/\n/g, '<br>')}</p>`).join('');
+    return t;
+}
+async function copyTextCompat(text) {
+    try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') { await navigator.clipboard.writeText(String(text)); return true; }
+    } catch (_) {}
+    const ta = document.createElement('textarea'); ta.value = String(text); ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed'; ta.style.opacity = '0'; ta.style.pointerEvents = 'none'; document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch (_) {}
+    ta.remove(); return ok;
+}
+async function copyCode(btn) {
+    const code = btn.previousSibling.textContent;
+    if (await copyTextCompat(code)) { btn.textContent = 'Copied!'; setTimeout(() => btn.textContent = 'Copy', 1500); }
+    else toast('Could not copy code on this browser.', 'err');
+}
+function userRowInnerHtml(m, idx) {
+    const imgHtml = m.image_b64 ? `<img class="msg-img" src="data:${safeImageMime(m.image_mime)};base64,${safeBase64(m.image_b64)}" alt="Attached image">` : '';
+    return `<div class="user-col"><div class="bubble">${imgHtml}${attachmentsHtml(m)}${E(m.content)}</div><div class="msg-acts user-acts"><button class="icon-btn" title="Edit" onclick="startEditMsg(${idx})">${ICO_EDIT}</button><button class="icon-btn" title="Copy" onclick="copyMsg(${idx})">${ICO_COPY}</button></div></div>`;
+}
+function tokMiniHtml(inputTok, outputTok) {
+    if (!inputTok && !outputTok) return '';
+    return `<span class="tok-mini" title="Input / output tokens for this reply"><span class="tok-arrow up">${ICO_ARR_UP}</span>${(inputTok || 0).toLocaleString()}<span class="tok-arrow down">${ICO_ARR_DOWN}</span>${(outputTok || 0).toLocaleString()}</span>`;
+}
+function updateMsgTokens(idx, inputTok, outputTok) {
+    const slot = document.querySelector(`.msg-row[data-idx="${idx}"] .tok-slot`);
+    if (slot) slot.innerHTML = tokMiniHtml(inputTok, outputTok);
+}
+function appendMsg(m, idx, forceScroll) {
+    const wrap = document.createElement('div');
+    wrap.className = 'msg-row ' + (m.role === 'user' ? 'user' : 'ai');
+    wrap.dataset.idx = idx;
+    if (m.role === 'user') {
+        wrap.innerHTML = userRowInnerHtml(m, idx);
+    } else if (m.type === 'image_result') {
+        const caption = m.caption ? `<p class="img-caption">${mdToHtml(m.caption)}</p>` : '';
+        const imageSrc = safeMediaUrl(m.image_b64 || '');
+        wrap.innerHTML = `<div class="msg-ai-ic">${modelLogoHtml(getM())}</div><div class="msg-body"><p class="img-prompt-echo">${E(m.content)}</p>${caption}<div class="img-card">${imageSrc ? `<img class="msg-img" src="${E(imageSrc)}" onload="this.classList.add('loaded')" alt="Generated image">` : '<div class="err-msg">Image source is invalid or unavailable.</div>'}</div><div class="msg-acts"><button class="icon-btn" title="Download" onclick="downloadImageMsg(${idx})">${ICO_DOWNLOAD}</button><button class="icon-btn" title="Regenerate" onclick="regenerateMsg(${idx})">${ICO_REGEN}</button><button class="icon-btn" title="Copy image" onclick="copyImageMsg(${idx})">${ICO_COPY}</button></div></div>`;
+    } else if (m.type === 'error') {
+        wrap.innerHTML = `<div class="msg-ai-ic">${modelLogoHtml(getM())}</div><div class="msg-body"><div class="err-msg">${E(m.content)}</div><div class="msg-acts" style="opacity:1"><button class="icon-btn" title="Retry" onclick="regenerateMsg(${idx})">${ICO_REGEN}</button></div></div>`;
+    } else if (m.type === 'search_result') {
+        const items = (m.search_results || []).map(r => { const url = safeHttpUrl(r.url); const title = E(r.title || r.url || 'Search result'); const snippet = E((r.snippet || '').slice(0, 160)); return url ? `<a class="trc-item" href="${E(url)}" target="_blank" rel="noopener noreferrer nofollow"><div class="trc-t">${title}</div><div class="trc-s">${snippet}</div></a>` : `<div class="trc-item"><div class="trc-t">${title}</div><div class="trc-s">Invalid search URL was blocked.</div></div>`; }).join('');
+        wrap.innerHTML = `<div class="msg-ai-ic">${modelLogoHtml(getM())}</div><div class="msg-body"><div class="trc"><div class="trc-hd">🔎 Searched the web</div>${items || '<div class="trc-s">No results found.</div>'}</div></div>`;
+    } else if (m.type === 'scrape_result') {
+        const imgs = (m.images || []).slice(0, 4).map(u => { const raw = (u && typeof u === 'object') ? (u.thumb || u.url) : u; const src = safeMediaUrl(raw); return src ? `<img class="trc-thumb" src="${E(src)}" loading="lazy" decoding="async" onerror="this.remove()" alt="Scraped page image">` : ''; }).join('');
+        const sourceUrl = safeHttpUrl(m.scrape_source);
+        const sourceTitle = E(m.scrape_title || m.scrape_source || 'Source page');
+        const sourceLink = sourceUrl ? `<a href="${E(sourceUrl)}" target="_blank" rel="noopener noreferrer nofollow">${sourceTitle}</a>` : sourceTitle;
+        const st = m.scrape_stats || {};
+        const chips = [st.words ? `${Number(st.words).toLocaleString()} words` : '', st.images ? `${st.images_saved || 0} of ${st.images} images saved` : '', st.links ? `${st.links} links` : ''].filter(Boolean).map(x => `<span>${E(x)}</span>`).join('');
+        const prev = String(m.scrape_text || '').replace(/\s+/g, ' ').trim();
+        wrap.innerHTML = `<div class="msg-ai-ic">${modelLogoHtml(getM())}</div><div class="msg-body"><div class="trc"><div class="trc-hd">🔗 Scraped: ${sourceLink}</div>${imgs ? `<div class="trc-imgs">${imgs}</div>` : ''}${chips ? `<div class="scr-stats">${chips}</div>` : ''}<div class="trc-preview">${E(prev.slice(0, 220))}${prev.length > 220 ? '…' : ''}</div><button class="gallery-open" onclick="openScrapeCollection(${idx})"><span class="gallery-glyph"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6a2 2 0 012-2h4l2 2h6a2 2 0 012 2v9a2 2 0 01-2 2H6a2 2 0 01-2-2z"/></svg></span><span><b>Open scraped collection</b><small>Full text · images · links, saved with this chat</small></span><span class="gallery-arrow"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg></span></button></div></div>`;
+    } else if (m.type === 'imgsearch_result') {
+        const count = Array.isArray(m.images) ? m.images.length : 0;
+        wrap.innerHTML = `<div class="msg-ai-ic">${modelLogoHtml(getM())}</div><div class="msg-body"><div class="trc"><div class="trc-hd">Image search · ${count} saved ${count === 1 ? 'image' : 'images'}</div>${count ? `<button class="gallery-open" onclick="openImageGallery(${idx})"><span class="gallery-glyph"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg></span><span><b>Open image collection</b><small>${count} images saved to server history</small></span><span class="gallery-arrow"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg></span></button>` : '<div class="trc-s">No images were found or could be saved.</div>'}</div></div>`;
+    } else {
+        const toks = tokMiniHtml(m.input_tok, m.output_tok);
+        wrap.innerHTML = `<div class="msg-ai-ic">${modelLogoHtml(getM())}</div><div class="msg-body"><div class="mtext">${mdToHtml(m.content)}</div><div class="msg-acts"><button class="icon-btn" title="Copy" aria-label="Copy reply" onclick="copyMsg(${idx})">${ICO_COPY}</button><button class="icon-btn" title="Regenerate" aria-label="Regenerate reply" onclick="regenerateMsg(${idx})">${ICO_REGEN}</button><button class="icon-btn tts-btn" title="Read aloud" aria-label="Read AI reply aloud" onclick="playReplyTTS(${idx}, this)">${ICO_TTS}</button><button class="icon-btn" data-pop="1" title="Model limits and live usage" aria-label="Model limits and live usage" onclick="openUsageInfo(${idx}, this)">${ICO_INFO}</button><span class="tok-slot">${toks}</span></div></div>`;
+    }
+    $('msgs').appendChild(wrap);
+    scrollBottom(forceScroll);
+}
+/* ---------------------------------------------------------------- scraped collection viewer */
+let _scrCol = null;
+function closeScrapeCollection() { $('scrapeModal')?.remove(); _scrCol = null; document.removeEventListener('keydown', handleScrapeEscape); }
+function handleScrapeEscape(e) { if (e.key === 'Escape') closeScrapeCollection(); }
+async function openScrapeCollection(idx) {
+    const m = S.sd && S.sd.msgs && S.sd.msgs[idx]; if (!m) return;
+    closeScrapeCollection();
+    const ov = document.createElement('div'); ov.id = 'scrapeModal'; ov.className = 'gallery-overlay';
+    ov.innerHTML = `<div class="gallery-panel scr-panel" role="dialog" aria-modal="true" aria-label="Scraped collection"><div class="gallery-header"><span class="gallery-glyph"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6a2 2 0 012-2h4l2 2h6a2 2 0 012 2v9a2 2 0 01-2 2H6a2 2 0 01-2-2z"/></svg></span><b>${E(m.scrape_title || m.scrape_source || 'Scraped collection')}</b><button class="icon-btn" onclick="closeScrapeCollection()" aria-label="Close"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg></button></div><div id="scrHost"><div class="scr-body"><div class="trc-s">Loading…</div></div></div></div>`;
+    ov.addEventListener('click', e => { if (e.target === ov) closeScrapeCollection(); });
+    document.body.appendChild(ov); document.addEventListener('keydown', handleScrapeEscape);
+    let col = null;
+    if (m.scrape_id) { const r = await api('scrape_get', { id: m.scrape_id }); if (r && r.collection) col = r.collection; }
+    if (!$('scrapeModal')) return;
+    if (!col) col = { title: m.scrape_title, final_url: m.scrape_source, text: m.scrape_text || '', links: [], headings: [], images: (m.images || []).map(u => (u && typeof u === 'object') ? u : { url: u }) };
+    _scrCol = col; renderScrapeCollection('text');
+}
+function renderScrapeCollection(tab) {
+    const col = _scrCol, host = $('scrHost'); if (!col || !host) return;
+    const imgs = Array.isArray(col.images) ? col.images : [], links = Array.isArray(col.links) ? col.links : [];
+    const tabs = [['text', 'Text'], ['images', `Images (${imgs.length})`], ['links', `Links (${links.length})`]].map(([k, l]) => `<button class="scr-tab${k === tab ? ' on' : ''}" onclick="renderScrapeCollection('${k}')">${E(l)}</button>`).join('');
+    let body = '';
+    if (tab === 'images') {
+        body = imgs.length ? `<div class="gallery-grid">${imgs.map((im, i) => { const src = safeMediaUrl(im.url || im.thumb || ''); const orig = safeHttpUrl(im.source_url || im.url || ''); return `<div class="gallery-item">${src ? `<img src="${E(src)}" loading="lazy" decoding="async" alt="${E(im.alt || 'Page image ' + (i + 1))}" onerror="this.style.opacity='.35'">` : '<div class="gallery-image-blocked">Image unavailable</div>'}<div class="gallery-meta">${E(String(im.alt || 'Image ' + (i + 1)).slice(0, 70))}<div>${im.saved ? 'Saved' : 'Not saved'}${orig ? ` · <a href="${E(orig)}" target="_blank" rel="noopener noreferrer nofollow">Original</a>` : ''}</div></div></div>`; }).join('')}</div>` : '<div class="scr-body"><div class="trc-s">No images were found on this page.</div></div>';
+    } else if (tab === 'links') {
+        body = `<div class="scr-body">${links.length ? links.map(l => { const u = safeHttpUrl(l.url); const label = E(l.text || l.url || ''); return u ? `<a class="scr-link" href="${E(u)}" target="_blank" rel="noopener noreferrer nofollow">${label}<small>${E(l.url)}</small></a>` : `<div class="scr-link">${label}<small>${E(l.url || '')}</small></div>`; }).join('') : '<div class="trc-s">No links were found on this page.</div>'}</div>`;
+    } else {
+        const outline = (col.headings || []).length ? `<div class="scr-outline">${col.headings.map(x => `<div style="--l:${Number(x.l) || 1}">${E(x.t)}</div>`).join('')}</div>` : '';
+        const src = safeHttpUrl(col.final_url || col.url);
+        body = `<div class="scr-body">${col.description ? `<p class="scr-desc">${E(col.description)}</p>` : ''}${src ? `<p class="scr-desc"><a href="${E(src)}" target="_blank" rel="noopener noreferrer nofollow">${E(col.final_url || col.url)}</a></p>` : ''}${outline}<div class="scr-text">${E(col.text || '')}</div></div>`;
+    }
+    host.innerHTML = `<div class="scr-tabs">${tabs}<button class="icon-btn scr-copy" title="Copy all text" aria-label="Copy all text" onclick="copyScrapeText()">${ICO_COPY}</button></div>${body}`;
+}
+function copyScrapeText() {
+    if (!_scrCol) return;
+    const t = `${_scrCol.title || ''}\n${_scrCol.final_url || _scrCol.url || ''}\n\n${_scrCol.text || ''}`;
+    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Copied the full page text.', 'ok'), () => toast('Could not copy automatically.', 'warn'));
+}
+/* ---------------------------------------------------------------- Library (everything shared in chats) */
+let _lib = { items: [], view: [], filter: 'all', loading: false };
+const LIB_TABS = [['all', 'All'], ['upload', 'Upload'], ['scrape', 'Scrape'], ['image_search', 'Image search'], ['video', 'Video'], ['file', 'Files']];
+const LIB_SRC_RE = /^backend\.php\?(?:image|upload)=[A-Za-z0-9_.%-]+$/;
+function libMatch(it, f) {
+    if (f === 'all') return true;
+    if (f === 'video') return it.t === 'video';
+    if (f === 'file') return it.t === 'file';
+    if (f === 'upload') return it.k === 'upload' && it.t === 'image';
+    return it.k === f && it.t === 'image';
+}
+function libSrc(s) { s = String(s || ''); return LIB_SRC_RE.test(s) ? BACKEND.replace(/[^/]*$/, '') + s : ''; }
+function closeLibrary() { $('libraryModal')?.remove(); $('libLightbox')?.remove(); _lib.loading = false; document.removeEventListener('keydown', libKey); }
+function libKey(e) {
+    if ($('libLightbox')) { if (e.key === 'Escape') libCloseLb(); else if (e.key === 'ArrowRight') libStep(1); else if (e.key === 'ArrowLeft') libStep(-1); return; }
+    if (e.key === 'Escape') closeLibrary();
+}
+async function openLibrary() {
+    closeLibrary(); if (window.innerWidth <= 760 && typeof closeSide === 'function') { try { closeSide(); } catch (_) {} }
+    const ov = document.createElement('div'); ov.id = 'libraryModal'; ov.className = 'lib-overlay'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-label', 'Library');
+    ov.innerHTML = `<div class="lib-head"><h2>Library</h2><button class="icon-btn" onclick="closeLibrary()" aria-label="Close library"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg></button></div><div class="lib-tabs" id="libTabs"></div><div class="lib-body" id="libBody"><div class="lib-empty">Loading your library…</div></div>`;
+    document.body.appendChild(ov); document.addEventListener('keydown', libKey);
+    _lib = { items: [], view: [], filter: 'all', loading: true };
+    for (let attempt = 0; attempt < 8 && $('libraryModal'); attempt++) {
+        const r = await api('library');
+        if (!$('libraryModal')) return;
+        if (!r || !r.ok) { $('libBody').innerHTML = '<div class="lib-empty">Could not load the library.</div>'; _lib.loading = false; return; }
+        _lib.items = r.items || []; renderLibrary();
+        if (!r.partial) break;
+        $('libBody').insertAdjacentHTML('afterbegin', '<div class="lib-empty" style="padding:8px">Indexing older chats…</div>');
+    }
+    _lib.loading = false; if ($('libraryModal')) renderLibrary();
+}
+function libDayLabel(ts) {
+    if (!ts) return 'Earlier'; const d = new Date(ts * 1000), n = new Date(), y = new Date(Date.now() - 86400000);
+    if (d.toDateString() === n.toDateString()) return 'Today'; if (d.toDateString() === y.toDateString()) return 'Yesterday';
+    return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+function renderLibrary(f) {
+    if (f) _lib.filter = f;
+    const tabs = $('libTabs'), body = $('libBody'); if (!tabs || !body) return;
+    tabs.innerHTML = LIB_TABS.map(([k, l]) => `<button class="lib-tab${k === _lib.filter ? ' on' : ''}" onclick="renderLibrary('${k}')">${E(l)}<small>${_lib.items.filter(it => libMatch(it, k)).length}</small></button>`).join('');
+    _lib.view = _lib.items.filter(it => libMatch(it, _lib.filter) && libSrc(it.src));
+    if (!_lib.view.length) { body.innerHTML = `<div class="lib-empty">${_lib.loading ? 'Loading your library…' : 'Nothing here yet.'}</div>`; return; }
+    let html = '', day = '', open = false;
+    _lib.view.forEach((it, i) => {
+        const lbl = libDayLabel(it.ts);
+        if (lbl !== day) { if (open) html += '</div>'; html += `<div class="lib-day">${E(lbl)}</div><div class="lib-grid">`; day = lbl; open = true; }
+        const src = libSrc(it.src);
+        if (it.t === 'video') html += `<button class="lib-tile vid" onclick="libOpen(${i})" aria-label="Play video"><div class="lib-play"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="#fff"><path d="M8 5v14l11-7z"/></svg></span></div>${it.bytes ? `<span class="lib-badge">${E(fmtBytes(it.bytes))}</span>` : ''}</button>`;
+        else if (it.t === 'file') { const ext = (String(it.name || '').split('.').pop() || 'FILE').slice(0, 5).toUpperCase(); html += `<button class="lib-tile fil" onclick="libOpen(${i})"><div class="ext">${E(ext)}</div><div class="fn">${E(it.name || 'File')}</div></button>`; }
+        else html += `<button class="lib-tile" onclick="libOpen(${i})" aria-label="Open image"><img src="${E(src)}&w=360" loading="lazy" decoding="async" alt="" onerror="this.parentNode.style.display='none'"></button>`;
+    });
+    if (open) html += '</div>';
+    body.innerHTML = html;
+}
+let _libIdx = 0;
+function libOpen(i) {
+    const it = _lib.view[i]; if (!it) return;
+    const src = libSrc(it.src); if (!src) return;
+    if (it.t === 'file') { window.open(src, '_blank', 'noopener'); return; }
+    _libIdx = i; $('libLightbox')?.remove();
+    const lb = document.createElement('div'); lb.id = 'libLightbox'; lb.className = 'lib-lb';
+    lb.innerHTML = `<button class="lb-x" onclick="libCloseLb()" aria-label="Close">✕</button><button class="lb-p" onclick="libStep(-1)" aria-label="Previous">‹</button><button class="lb-n" onclick="libStep(1)" aria-label="Next">›</button><div id="libStage" style="display:contents"></div><div class="lb-cap" id="libCap"></div>`;
+    lb.addEventListener('click', e => { if (e.target === lb) libCloseLb(); });
+    document.body.appendChild(lb); libShow();
+}
+function libShow() {
+    const it = _lib.view[_libIdx], stage = $('libStage'); if (!it || !stage) return;
+    const src = libSrc(it.src);
+    stage.innerHTML = it.t === 'video' ? `<video src="${E(src)}" controls autoplay playsinline preload="metadata"></video>` : `<img src="${E(src)}" alt="">`;
+    const when = it.ts ? new Date(it.ts * 1000).toLocaleString() : '';
+    $('libCap').textContent = [it.chat || '', when].filter(Boolean).join(' · ');
+}
+function libStep(d) { const n = _lib.view.length; if (!n) return; _libIdx = (_libIdx + d + n) % n; while (_lib.view[_libIdx] && _lib.view[_libIdx].t === 'file') _libIdx = (_libIdx + d + n) % n; libShow(); }
+function libCloseLb() { const v = document.querySelector('#libLightbox video'); if (v) { try { v.pause(); } catch (_) {} } $('libLightbox')?.remove(); }
+/* ---------------------------------------------------------------- voice picker + live usage popovers */
+let _usageTimer = null;
+function closePopovers() { document.querySelectorAll('.nx-pop').forEach(p => p.remove()); clearInterval(_usageTimer); _usageTimer = null; }
+document.addEventListener('click', e => { if (!e.target.closest('.nx-pop') && !e.target.closest('[data-pop]')) closePopovers(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closePopovers(); });
+function placePopover(pop, btn) {
+    pop.style.visibility = 'hidden'; document.body.appendChild(pop);
+    const r = btn.getBoundingClientRect(), pw = pop.offsetWidth, ph = pop.offsetHeight;
+    const left = Math.min(window.innerWidth - pw - 10, Math.max(10, r.left + r.width / 2 - pw / 2));
+    let top = r.top - ph - 8; if (top < 10) top = Math.min(window.innerHeight - ph - 10, r.bottom + 8);
+    pop.style.left = left + 'px'; pop.style.top = top + 'px'; pop.style.visibility = '';
+}
+function ttsVoiceList() {
+    const prov = String((S.tts && S.tts.provider) || ''), cat = S.ttsVoices || {};
+    return prov.indexOf('gemini') === 0 ? (cat.gemini || []) : (prov && prov !== 'browser' ? (cat.openai || []) : []);
+}
+function openVoicePicker(btn) {
+    const had = btn._pop && document.body.contains(btn._pop); closePopovers(); if (had) return;
+    const list = ttsVoiceList(), pop = document.createElement('div'); pop.className = 'nx-pop';
+    if (!list.length) pop.innerHTML = '<div class="pop-note">Voice choice needs a server TTS model (set it in the admin panel).</div>';
+    else {
+        const cur = S.settings.ttsVoice || (S.tts && S.tts.voice) || '';
+        const mk = g => list.filter(v => v.g === g).map(v => `<button class="vp-item${v.n === cur ? ' on' : ''}" onclick="pickVoice('${E(v.n)}')"><b>${E(v.n)}</b><small>${E(v.s)}</small></button>`).join('');
+        pop.innerHTML = `<div class="pop-h">Voice<small>New replies use this voice. A reply you already played keeps its saved voice.</small></div><div class="vp-cols"><div><div class="vp-t">Female</div>${mk('F')}</div><div><div class="vp-t">Male</div>${mk('M')}</div></div>${list.some(v => v.g === 'N') ? `<div class="vp-t" style="margin-top:8px">Neutral</div>${mk('N')}` : ''}`;
+    }
+    btn._pop = pop; placePopover(pop, btn);
+}
+function pickVoice(name) {
+    S.settings.ttsVoice = name; closePopovers();
+    fire('save_user_settings', { settings: { ttsVoice: name } });
+    const sel = $('setTtsVoice'); if (sel) sel.value = name;
+    toast('Voice set to ' + name, 'ok');
+}
+async function openUsageInfo(idx, btn) {
+    const had = btn._pop && document.body.contains(btn._pop); closePopovers(); if (had) return;
+    const m = S.sd && S.sd.msgs && S.sd.msgs[idx], mid = (m && (m.model_id || m.modelId || m.model)) || (getM() && getM().id);
+    const pop = document.createElement('div'); pop.className = 'nx-pop';
+    pop.innerHTML = '<div class="pop-h">Live usage<small id="upModel"></small></div><div class="up-grid" id="upGrid"><div class="pop-note" style="grid-column:1/-1">Loading…</div></div><div class="pop-note">RPM and TPM count the last 60 seconds. RPD and TPD count today. Set each model\'s limits in the admin panel.</div>';
+    btn._pop = pop; placePopover(pop, btn);
+    const tick = async () => {
+        if (!document.body.contains(pop)) { clearInterval(_usageTimer); _usageTimer = null; return; }
+        const r = await api('usage_live', { model_id: mid });
+        if (!document.body.contains(pop)) return;
+        const grid = $('upGrid'); if (!grid) return;
+        if (!r || !r.ok) { grid.innerHTML = '<div class="pop-note" style="grid-column:1/-1">Usage is not available for this model.</div>'; return; }
+        if ($('upModel')) $('upModel').textContent = r.model || '';
+        const metricGrid = usage => [['rpm', 'RPM'], ['rpd', 'RPD'], ['tpm', 'TPM'], ['tpd', 'TPD']].map(([k, l]) => {
+            const [u, lim] = (usage && usage[k]) || [0, 0], pct = lim > 0 ? Math.min(100, Math.round(u * 100 / lim)) : 0;
+            const col = lim > 0 && pct >= 90 ? '#ef4444' : (lim > 0 && pct >= 70 ? '#f59e0b' : '#22c55e');
+            return `<div class="up-c"><div class="up-l">${l}</div><div class="up-v" style="color:${lim > 0 ? col : 'var(--t1)'}">${Number(u).toLocaleString()}<span>/${lim > 0 ? Number(lim).toLocaleString() : '∞'}</span></div><div class="up-bar"><i style="width:${lim > 0 ? pct : 0}%;background:${col}"></i></div></div>`;
+        }).join('');
+        const keyRows = Array.isArray(r.keys) ? r.keys : [];
+        grid.innerHTML = keyRows.length ? keyRows.map((k, i) => `<div style="grid-column:1/-1;font-size:11px;font-weight:650;color:var(--t2);padding:8px 2px 0;border-top:${i ? '1px solid var(--b1)' : '0'};margin-top:${i ? '4px' : '0'}">${E(k.name || ('API key ' + (i + 1)))}</div>${metricGrid(k.usage)}`).join('') : metricGrid(r.usage);
+        placePopover(pop, btn);
+    };
+    await tick(); clearInterval(_usageTimer); _usageTimer = setInterval(tick, 4000);
+}
+/* ---------------------------------------------------------------- TTS slot (top bar): on/off, model, female / male voices */
+function closeTtsDD() { const d = $('tts-dd'); if (d) d.classList.remove('show'); }
+function ttsUsable() { return !!(S.tts && S.tts.enabled && S.tts.configured); }
+function ttsServerOn() { return ttsUsable() && S.settings.ttsEnabled !== false; }
+/* ----- device (browser) voices: free, no API key, work when server TTS is off or unavailable ----- */
+let _devVoices = [];
+function loadDevVoices() {
+    try { if ('speechSynthesis' in window) { const v = window.speechSynthesis.getVoices(); if (v && v.length) _devVoices = Array.prototype.slice.call(v); } } catch (_) {}
+    return _devVoices;
+}
+const _FEM_RX = /(zira|hazel|susan|samantha|victoria|karen|moira|tessa|fiona|veena|heera|kalpana|priya|swara|neerja|pallavi|aditi|raveena|aria|jenny|emma|michelle|ava\b|libby|sonia|natasha|clara|catherine|linda|heather|joanna|salli|kendra|kimberly|ivy|amy|olivia|nicole|zoe|isha|lekha|siri female|shruti|sapna|shreya|ananya|mia\b|maisie)/i;
+const _MAL_RX = /(david|mark\b|george|james|richard|alex\b|daniel|fred\b|tom\b|rishi|ravi\b|hemant|prabhat|guy\b|davis|tony|jason|ryan|thomas|oliver|brian|matthew|joey|justin|kevin|russell|arthur|valluvar|aaron|liam|eric\b|brandon|christopher|steffan|roger|prabhas|madhur|bhoomika)/i;
+function devVoiceGender(v) {
+    const n = String((v && v.name) || '');
+    if (/\b(female|woman|girl)\b/i.test(n)) return 'F';
+    if (/\b(male|man|boy)\b/i.test(n)) return 'M';
+    if (_MAL_RX.test(n)) return 'M';
+    if (_FEM_RX.test(n)) return 'F';
+    return 'N';
+}
+function devVoiceLang(v) { return String((v && v.lang) || '').replace('_', '-'); }
+function devPref() { try { return Object.assign({ uri: '', style: 'auto' }, JSON.parse(localStorage.getItem('nex_tts_dev') || '{}')); } catch (_) { return { uri: '', style: 'auto' }; } }
+function devPrefSave(p) { try { localStorage.setItem('nex_tts_dev', JSON.stringify(Object.assign(devPref(), p))); } catch (_) {} }
+function pickDeviceVoice(tag) {
+    const vs = loadDevVoices(); if (!vs.length) return null;
+    const want = String(tag || 'en').toLowerCase(), base = want.split('-')[0], pref = devPref();
+    const inLang = vs.filter(v => devVoiceLang(v).toLowerCase().split('-')[0] === base);
+    if (pref.uri) { const v = vs.find(x => x.voiceURI === pref.uri); if (v && inLang.indexOf(v) !== -1) return v; }
+    if (!inLang.length) return null; // let the browser choose for languages it has no voice for
+    const best = list => list.find(v => devVoiceLang(v).toLowerCase() === want) || list.find(v => v.default) || list[0];
+    if (pref.style === 'F' || pref.style === 'M') { const g = inLang.filter(v => devVoiceGender(v) === pref.style); if (g.length) return best(g); }
+    return best(inLang);
+}
+function devVoiceShort() {
+    const pref = devPref(), v = pref.uri ? loadDevVoices().find(x => x.voiceURI === pref.uri) : null;
+    if (v) return String(v.name).replace(/^(Microsoft|Google)\s+/i, '').split(/[\s-]/)[0].slice(0, 12) || 'Device';
+    return pref.style === 'F' ? 'Device ♀' : (pref.style === 'M' ? 'Device ♂' : 'Device');
+}
+function ttsAllVoices() { const l = ttsVoiceList(); return l.length ? l : ((S.ttsVoices && S.ttsVoices.gemini) || []); }
+function updTtsPill() {
+    const el = $('tts-txt'); if (!el) return;
+    el.textContent = ttsServerOn() ? (S.settings.ttsVoice || (S.tts && S.tts.voice) || 'Voice') : devVoiceShort();
+}
+function renderTtsDD() {
+    const t = S.tts || {}, usable = ttsUsable(), on = ttsServerOn();
+    const dim = usable ? '' : ' style="opacity:.5"';
+    let h = `<div class="dd-cat">Text to speech</div><div class="tts-seg"><button class="${on ? 'on' : ''}" onclick="ttsSetEnabled(true)">On · Server voice</button><button class="${on ? '' : 'on'}" onclick="ttsSetEnabled(false)">Off · Device voice</button></div>`;
+    h += usable
+        ? `<div class="dd-hint">${on ? 'Replies are read with the server voice you pick below.' : 'Off — replies are read with your device voice. No API key is used.'}</div>`
+        : '<div class="dd-hint">Server voices are not available yet (the admin must enable TTS and add a Gemini key). Your device voice works right now without any key.</div>';
+    /* key: same design as the top-bar key menu — Automatic rotates keys */
+    const gem = String(t.provider || '').indexOf('gemini') === 0 || !t.provider;
+    if (gem) {
+        const keys = ((S.apiKeys && S.apiKeys.gemini) || []).filter(k => k.hasKey), curK = S.settings.ttsKeyId || 'auto';
+        h += `<div class="dd-cat">Voice key</div><div${dim}>` +
+            `<div class="dd-it${curK === 'auto' ? ' sel' : ''}" onclick="ttsPickKey('auto')"><span class="auto-ic">${AUTO_SVG}</span><span class="dd-n">Automatic</span><span class="dd-note-sm">rotates keys</span></div>` +
+            (keys.length ? keys.map(k => `<div class="dd-it${curK === k.id ? ' sel' : ''}" data-k="${E(k.id)}" onclick="ttsPickKey(this.dataset.k)"><span style="width:18px"></span><span class="dd-n">${E(k.name)}</span></div>`).join('') : '<div class="dd-note">No Gemini keys yet — ask the admin to add one.</div>') + '</div>';
+    }
+    /* model */
+    const models = [t.model, ...(Array.isArray(t.fallbackModels) ? t.fallbackModels : [])].filter((v, i, a) => v && a.indexOf(v) === i);
+    if (models.length) {
+        const curM = (S.settings.ttsModel && models.includes(S.settings.ttsModel)) ? S.settings.ttsModel : t.model;
+        h += `<div class="dd-cat">TTS model</div><div${dim}>` + models.map(mn => `<div class="dd-it${mn === curM ? ' sel' : ''}" data-m="${E(mn)}" onclick="ttsPickModel(this.dataset.m)"><span class="dd-n">${E(mn)}</span>${mn === t.model ? '<span class="dd-sub">default</span>' : ''}</div>`).join('') + '</div>';
+    }
+    if (on) {
+        /* server voices: female / male / neutral */
+        const list = ttsAllVoices(), cur = S.settings.ttsVoice || t.voice || '';
+        [['F', 'Female voices'], ['M', 'Male voices'], ['N', 'Neutral voices']].forEach(([g, label]) => {
+            const items = list.filter(v => v.g === g); if (!items.length) return;
+            h += `<div class="dd-cat">${label}</div>` + items.map(v => `<div class="dd-it${v.n === cur ? ' sel' : ''}" data-v="${E(v.n)}" onclick="ttsPickVoice(this.dataset.v)"><span class="dd-n">${E(v.n)}</span><span class="dd-sub">${E(v.s)}</span></div>`).join('');
+        });
+    } else {
+        /* device voices: automatic female / male, or pick one by name */
+        const pref = devPref(), vs = loadDevVoices();
+        h += `<div class="dd-cat">Device voice</div><div class="tts-seg"><button class="${pref.style === 'auto' && !pref.uri ? 'on' : ''}" onclick="ttsDevStyle('auto')">Auto</button><button class="${pref.style === 'F' && !pref.uri ? 'on' : ''}" onclick="ttsDevStyle('F')">Female</button><button class="${pref.style === 'M' && !pref.uri ? 'on' : ''}" onclick="ttsDevStyle('M')">Male</button></div>`;
+        if (!('speechSynthesis' in window)) h += '<div class="dd-note">This browser has no built-in speech. Try Chrome, Edge or Safari.</div>';
+        else if (!vs.length) h += '<div class="dd-note">Loading your device voices… (open this menu again in a moment)</div>';
+        else {
+            const rank = v => { const l = devVoiceLang(v).toLowerCase(); return l.startsWith('ta') ? 0 : (l.startsWith('en-in') ? 1 : (l.startsWith('en') ? 2 : (l.startsWith('hi') ? 3 : 4))); };
+            const sorted = vs.slice().sort((a, b) => rank(a) - rank(b) || String(a.name).localeCompare(String(b.name)));
+            [['F', 'Female voices'], ['M', 'Male voices'], ['N', 'Other voices']].forEach(([g, label]) => {
+                const items = sorted.filter(v => devVoiceGender(v) === g).slice(0, 60); if (!items.length) return;
+                h += `<div class="dd-cat">${label}</div>` + items.map(v => `<div class="dd-it${pref.uri === v.voiceURI ? ' sel' : ''}" data-u="${E(v.voiceURI)}" onclick="ttsPickDevVoice(this.dataset.u)"><span class="dd-n">${E(v.name)}</span><span class="dd-sub">${E(devVoiceLang(v))}</span></div>`).join('');
+            });
+            h += '<div class="dd-it" onclick="ttsTestDevice()"><span class="dd-n">▶ Test device voice</span></div><div class="dd-hint">A voice only reads its own language, so each reply uses a matching voice from this list. Male / female is guessed from the voice name.</div>';
+        }
+    }
+    return h;
+}
+function refreshTtsDD() { const dd = $('tts-dd'); if (dd && dd.classList.contains('show')) { const y = dd.scrollTop; dd.innerHTML = renderTtsDD(); dd.scrollTop = y; } }
+function toggleTtsDD() {
+    const dd = $('tts-dd'); closeModelDD(); closeKeyDD();
+    if (dd.classList.contains('show')) { closeTtsDD(); return; }
+    loadDevVoices(); dd.innerHTML = renderTtsDD(); dd.classList.add('show');
+}
+function ttsSave(patch) { Object.assign(S.settings, patch); fire('save_user_settings', { settings: patch }); updTtsPill(); refreshTtsDD(); }
+function ttsNeedServer() { toast('Server voices need TTS turned on and a Gemini key in the admin panel. Your device voice works without any key.', 'warn'); }
+function ttsSetEnabled(on) {
+    if (on && !ttsUsable()) { ttsNeedServer(); return; }
+    stopReplyTTS(true); ttsSave({ ttsEnabled: !!on });
+    toast(on ? 'Server voice on' : 'Server voice off — using your device voice (no API key)', 'suc');
+}
+function ttsPickKey(id) { if (!ttsUsable()) { ttsNeedServer(); return; } ttsSave({ ttsKeyId: String(id || 'auto') }); toast(id === 'auto' || !id ? 'Voice key: Automatic (rotates keys)' : 'Voice key selected', 'suc'); }
+function ttsPickModel(name) { if (!ttsUsable()) { ttsNeedServer(); return; } ttsSave({ ttsModel: String(name || '') }); toast('TTS model: ' + name, 'suc'); }
+function ttsPickVoice(name) { ttsSave({ ttsVoice: String(name || '') }); toast('Voice: ' + name + ' — used for new replies; replies already spoken keep their saved voice', 'suc'); }
+function ttsDevStyle(style) { devPrefSave({ style: style, uri: '' }); updTtsPill(); refreshTtsDD(); toast(style === 'F' ? 'Device voice: female' : (style === 'M' ? 'Device voice: male' : 'Device voice: automatic'), 'suc'); }
+function ttsPickDevVoice(uri) { devPrefSave({ uri: String(uri || '') }); updTtsPill(); refreshTtsDD(); ttsTestDevice(); }
+function ttsTestDevice() {
+    if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') { toast('This browser has no built-in speech.', 'err'); return; }
+    stopReplyTTS(true);
+    const pref = devPref(), v = pref.uri ? loadDevVoices().find(x => x.voiceURI === pref.uri) : pickDeviceVoice('en-IN');
+    const lang = v ? devVoiceLang(v) : 'en-IN', base = lang.toLowerCase().split('-')[0];
+    const text = base === 'ta' ? 'வணக்கம், இது உங்கள் சாதனக் குரல்.' : (base === 'hi' ? 'नमस्ते, यह आपकी डिवाइस आवाज़ है।' : 'Hello, this is your device voice.');
+    const u = new SpeechSynthesisUtterance(text); u.lang = lang; if (v) u.voice = v;
+    try { window.speechSynthesis.speak(u); } catch (_) { toast('Could not start speech on this browser.', 'err'); }
+}
+if ('speechSynthesis' in window) {
+    loadDevVoices();
+    try { window.speechSynthesis.addEventListener('voiceschanged', () => { loadDevVoices(); updTtsPill(); refreshTtsDD(); }); } catch (_) {}
+}
+function closeImageGallery() { $('imageGalleryModal')?.remove(); document.removeEventListener('keydown', handleImageGalleryEscape); }
+function handleImageGalleryEscape(ev) { if (ev.key === 'Escape') closeImageGallery(); }
+function openImageGallery(idx) {
+    const m = S.sd?.msgs?.[idx]; if (!m || m.type !== 'imgsearch_result' || !Array.isArray(m.images)) return;
+    closeImageGallery();
+    const overlay = document.createElement('div'); overlay.id = 'imageGalleryModal'; overlay.className = 'gallery-overlay';
+    const items = m.images.map((im, i) => {
+        const safeSrc = safeMediaUrl(im.url || im.thumb || '');
+        const source = safeHttpUrl(im.source_url || im.source || '');
+        const title = E(String(im.title || '').slice(0, 70));
+        const img = safeSrc
+          ? `<img src="${E(safeSrc)}" loading="lazy" decoding="async" alt="Saved search result ${i + 1}" onerror="this.style.opacity='.35'">`
+          : `<div class="gallery-image-blocked" role="img" aria-label="Image unavailable">Image unavailable</div>`;
+        const sourceLabel = source
+          ? `<a href="${E(source)}" target="_blank" rel="noopener noreferrer nofollow">Original source</a>`
+          : '<span>Saved on server</span>';
+        return `<div class="gallery-item">${img}<div class="gallery-meta">Image ${i + 1}${title ? ` · ${title}` : ''}<div>${sourceLabel}</div></div></div>`;
+    }).join('');
+    overlay.innerHTML = `<div class="gallery-panel" role="dialog" aria-modal="true" aria-label="Saved image collection"><div class="gallery-header"><span class="gallery-glyph"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg></span><b>${E(m.content || 'Saved image collection')}</b><button class="icon-btn" onclick="closeImageGallery()" aria-label="Close gallery"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg></button></div><div class="gallery-grid">${items}</div></div>`;
+    overlay.addEventListener('click', e => { if (e.target === overlay) closeImageGallery(); });
+    document.body.appendChild(overlay);
+    document.addEventListener('keydown', handleImageGalleryEscape);
+}
+// Reply TTS: use the configured server model when enabled, otherwise use the
+// device's native Web Speech engine as a free fallback on phone and PC.
+let activeReplyTTS = null;
+function speechCleanText(raw) {
+    return String(raw || '')
+      .replace(/```[\s\S]*?```/g, block => block.replace(/^```[^\n]*\n?/, '').replace(/```$/, ' '))
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
+      .replace(/^\s{0,3}#{1,6}\s*/gm, '')
+      .replace(/^\s*[-*+]\s+/gm, '')
+      .replace(/^\s*\d+[.)]\s+/gm, '')
+      .replace(/[>*_~]/g, '')
+      .replace(/https?:\/\/\S+/g, '')
+      .replace(/\n{3,}/g, '\n\n').trim();
+}
+function splitSpeechChunks(text, firstLen = 180, restLen = 900) {
+    // A short first chunk starts the audio sooner; the rest is generated in parallel while it plays.
+    const out = []; let rest = String(text || '').trim(), limit = firstLen;
+    while (rest.length > limit) {
+        let cut = rest.lastIndexOf('\n', limit);
+        if (cut < limit * 0.5) cut = Math.max(rest.lastIndexOf('. ', limit), rest.lastIndexOf('? ', limit), rest.lastIndexOf('! ', limit), rest.lastIndexOf('। ', limit));
+        if (cut < limit * 0.45) cut = rest.lastIndexOf(' ', limit);
+        if (cut < limit * 0.3) cut = limit; else if (/[.?!।]/.test(rest[cut])) cut += 1;
+        out.push(rest.slice(0, cut).trim()); rest = rest.slice(cut).trim(); limit = restLen;
+    }
+    if (rest) out.push(rest);
+    return out.filter(Boolean);
+}
+function setTTSButton(job, state) {
+    const btn = job && job.btn;
+    if (!btn) return;
+    btn.classList.toggle('playing', state === 'playing');
+    btn.classList.toggle('paused', state === 'paused');
+    btn.disabled = false;
+    if (state === 'playing') {
+        btn.innerHTML = ICO_TTS_PAUSE;
+        btn.title = 'Pause reading';
+        btn.setAttribute('aria-label', 'Pause reading AI reply');
+    } else if (state === 'paused') {
+        btn.innerHTML = ICO_TTS_PLAY;
+        btn.title = 'Resume reading';
+        btn.setAttribute('aria-label', 'Resume reading AI reply');
+    } else {
+        btn.innerHTML = ICO_TTS;
+        btn.title = 'Read aloud';
+        btn.setAttribute('aria-label', 'Read AI reply aloud');
+    }
+}
+function stopReplyTTS(silent = true) {
+    const job = activeReplyTTS;
+    try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch (_) {}
+    if (job) {
+        job.stopped = true;
+        if (job.controllers) job.controllers.forEach(controller => { try { controller.abort(); } catch (_) {} });
+        if (job.audio) { try { job.audio.pause(); job.audio.src = ''; } catch (_) {} }
+        (job.urls || []).forEach(u => { try { URL.revokeObjectURL(u); } catch (_) {} });
+        setTTSButton(job, 'idle');
+    }
+    activeReplyTTS = null;
+    if (!silent && job) toast('Speech stopped', 'suc');
+}
+function ttsFinish(job) {
+    if (activeReplyTTS !== job) return;
+    (job.urls || []).forEach(u => { try { URL.revokeObjectURL(u); } catch (_) {} });
+    setTTSButton(job, 'idle');
+    activeReplyTTS = null;
+}
+function pauseReplyTTS(job) {
+    if (!job || activeReplyTTS !== job || job.stopped || job.paused) return;
+    job.paused = true;
+    try {
+        if (job.audio) job.audio.pause();
+        else if (!job.useServer && 'speechSynthesis' in window) window.speechSynthesis.pause();
+    } catch (_) {}
+    setTTSButton(job, 'paused');
+}
+async function resumeReplyTTS(job) {
+    if (!job || activeReplyTTS !== job || job.stopped || !job.paused) return;
+    job.paused = false;
+    setTTSButton(job, 'playing');
+    if (Number.isInteger(job.resumeNext)) {
+        const next = job.resumeNext; job.resumeNext = null;
+        if (job.useServer) await serverSpeakChunk(job, next); else browserSpeakChunk(job, next);
+        return;
+    }
+    if (Number.isInteger(job.fallbackPendingIndex)) {
+        const next = job.fallbackPendingIndex; job.fallbackPendingIndex = null;
+        job.useServer = false;
+        browserSpeakChunk(job, next);
+        return;
+    }
+    if (job.audio) {
+        try { await job.audio.play(); }
+        catch (_) { toast('Tap Play again to resume audio on this device.', 'warn'); pauseReplyTTS(job); }
+        return;
+    }
+    // If a server TTS request is still downloading, its completion handler sees
+    // paused=false and starts the audio. Otherwise resume the browser voice queue.
+    if (!job.useServer && 'speechSynthesis' in window) {
+        try { window.speechSynthesis.resume(); } catch (_) {}
+    }
+}
+function toggleReplyTTSPause(job) {
+    if (!job || activeReplyTTS !== job) return;
+    if (job.paused) resumeReplyTTS(job); else pauseReplyTTS(job);
+}
+function ttsLanguageTag(text) {
+    const raw = String(S.settings.responseLanguage || '').trim();
+    const aliases = { tamil: 'ta-IN', english: 'en-IN', hindi: 'hi-IN', telugu: 'te-IN', kannada: 'kn-IN', malayalam: 'ml-IN', bengali: 'bn-IN', marathi: 'mr-IN', urdu: 'ur-IN', arabic: 'ar-XA', spanish: 'es-ES', french: 'fr-FR', japanese: 'ja-JP', korean: 'ko-KR', chinese: 'cmn-CN' };
+    if (/[\u0B80-\u0BFF]/.test(text)) return 'ta-IN';
+    if (/[\u0900-\u097F]/.test(text)) return 'hi-IN';
+    if (raw) return aliases[raw.toLowerCase()] || raw;
+    return 'en-IN';
+}
+function browserSpeakChunk(job, index) {
+    if (activeReplyTTS !== job || job.stopped || job.paused) return;
+    if (index >= job.chunks.length) { ttsFinish(job); return; }
+    if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
+        ttsFinish(job); toast('Text-to-speech is unavailable in this browser. Server-side TTS is not included in this Rust build.', 'err'); return;
+    }
+    // Browsers cut long utterances after ~15 s, so device speech runs in short pieces.
+    if (job.chunks[index].length > 230) { const parts = splitSpeechChunks(job.chunks[index], 200, 200); if (parts.length > 1) job.chunks.splice(index, 1, ...parts); }
+    if (index === 0) { try { window.speechSynthesis.cancel(); } catch (_) {} }
+    const utter = new SpeechSynthesisUtterance(job.chunks[index]);
+    const langTag = ttsLanguageTag(job.chunks[index]), dv = pickDeviceVoice(langTag);
+    utter.lang = dv ? (devVoiceLang(dv) || langTag) : langTag;
+    if (dv) utter.voice = dv;
+    utter.rate = ttsPlaybackRate();
+    job.utterance = utter; job.chunkIndex = index;
+    utter.onend = () => {
+        if (activeReplyTTS !== job || job.stopped) return;
+        if (job.paused) { job.resumeNext = index + 1; return; }
+        browserSpeakChunk(job, index + 1);
+    };
+    utter.onerror = () => {
+        if (activeReplyTTS !== job || job.stopped) return;
+        if (job.paused) return;
+        ttsFinish(job); toast('The browser voice could not speak this reply.', 'err');
+    };
+    try { window.speechSynthesis.speak(utter); setTTSButton(job, 'playing'); }
+    catch (_) { ttsFinish(job); toast('Could not start speech on this browser.', 'err'); }
+}
+// v6.7 stores generated TTS audio only under nexai_data/tts_cache/<chat-id>/ on the server.
+(function purgeLegacyLocalTTSCache() {
+    try { if ('indexedDB' in window) indexedDB.deleteDatabase('nex_tts_audio_cache_v1'); } catch (_) {}
+})();
+const ttsMem = new Map(); // in this tab's memory only (gone on reload); server keeps the permanent saved audio
+function ttsHash(s) { let x = 5381; for (let i = 0; i < s.length; i++) x = ((x << 5) + x + s.charCodeAt(i)) | 0; return (x >>> 0).toString(36); }
+function fetchTtsBlob(job, index) {
+    if (job.pre[index]) return job.pre[index];
+    const text = job.chunks[index], key = `${job.sid}|${job.idx}|${index}|${ttsHash(text)}`;
+    if (ttsMem.has(key)) { const b = ttsMem.get(key); ttsMem.delete(key); ttsMem.set(key, b); return (job.pre[index] = Promise.resolve({ blob: b, error: '' })); }
+    const p = (async () => {
+        let blob = null, lastError = '';
+        const fallbackCount = Math.min(4, Array.isArray(S.tts?.fallbackModels) ? S.tts.fallbackModels.length : 0);
+        for (let fallbackIndex = 0; fallbackIndex <= fallbackCount; fallbackIndex++) {
+            if (job.stopped) return { blob: null, error: 'stopped' };
+            let controller = null;
+            try {
+                if (job.stopped) return { blob: null, error: 'stopped' };
+                controller = typeof AbortController === 'function' ? new AbortController() : null;
+                if (controller) job.controllers.add(controller);
+                const payload = { action: 'tts', text, sid: job.sid, msg_key: String(job.idx), fallback_index: fallbackIndex };
+                if (S.settings.ttsVoice) payload.voice = S.settings.ttsVoice; // used only if this message has no saved audio yet
+                if (S.settings.ttsModel) payload.model = S.settings.ttsModel;
+                if (S.settings.ttsKeyId && S.settings.ttsKeyId !== 'auto') payload.key_id = S.settings.ttsKeyId;
+                if (job.chatPassword) payload.chatPassword = job.chatPassword;
+                const res = await fetch(BACKEND, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: controller ? controller.signal : undefined });
+                const type = String(res.headers.get('content-type') || '').toLowerCase();
+                if (!res.ok || !type.startsWith('audio/')) {
+                    let d = {}; try { d = await res.json(); } catch (_) {}
+                    lastError = d.error || ('TTS HTTP ' + res.status);
+                    if (res.status === 401 || res.status === 403) break;
+                    continue;
+                }
+                blob = await res.blob();
+                if (blob && blob.size > 16) break;
+                blob = null; lastError = 'The server returned empty audio.';
+            } catch (error) {
+                if (job.stopped || (error && error.name === 'AbortError')) return { blob: null, error: 'stopped' };
+                lastError = 'Network error';
+            } finally {
+                if (controller) job.controllers.delete(controller);
+            }
+        }
+        if (blob) { ttsMem.set(key, blob); while (ttsMem.size > 24) ttsMem.delete(ttsMem.keys().next().value); }
+        return { blob, error: lastError };
+    })();
+    job.pre[index] = p; return p;
+}
+async function serverSpeakChunk(job, index) {
+    if (activeReplyTTS !== job || job.stopped || job.paused) return;
+    if (index >= job.chunks.length) { ttsFinish(job); return; }
+    if (!job.sid) {
+        job.useServer = false;
+        if (index === 0) toast('Save this chat to the server before using saved TTS audio. Using your device voice instead.', 'warn');
+        browserSpeakChunk(job, index); return;
+    }
+    job.loadingAudio = true; job.chunkIndex = index;
+    if (index === 0 && job.chunks.length > 1) fetchTtsBlob(job, 1); // generate chunk 2 in parallel with chunk 1
+    const got = await fetchTtsBlob(job, index), blob = got.blob, lastError = got.error;
+    job.loadingAudio = false;
+    if (activeReplyTTS !== job || job.stopped) return;
+    if (!blob || blob.size <= 16) {
+        job.useServer = false;
+        if (index === 0) toast('Server TTS failed. Using your device voice instead.' + (lastError ? ' (' + lastError + ')' : ''), 'warn');
+        if (job.paused) job.fallbackPendingIndex = index;
+        else browserSpeakChunk(job, index);
+        return;
+    }
+    for (let k = 1; k <= 2; k++) if (index + k < job.chunks.length) fetchTtsBlob(job, index + k);
+    try {
+        const url = URL.createObjectURL(blob); job.urls.push(url);
+        const audio = new Audio(url); job.audio = audio; audio.preload = 'auto';
+        audio.playbackRate = ttsPlaybackRate();
+        try { audio.preservesPitch = true; } catch (_) {}
+        audio.onended = () => {
+            if (activeReplyTTS !== job || job.stopped) return;
+            job.audio = null;
+            if (job.paused) { job.resumeNext = index + 1; return; }
+            serverSpeakChunk(job, index + 1);
+        };
+        audio.onerror = () => {
+            if (activeReplyTTS !== job || job.stopped) return;
+            job.audio = null; job.useServer = false;
+            if (job.paused) job.fallbackPendingIndex = index;
+            else browserSpeakChunk(job, index);
+        };
+        if (job.paused) { audio.pause(); setTTSButton(job, 'paused'); }
+        else { await audio.play(); setTTSButton(job, 'playing'); }
+    } catch (_) {
+        if (activeReplyTTS === job && !job.stopped) {
+            job.audio = null; job.useServer = false;
+            if (job.paused) job.fallbackPendingIndex = index;
+            else browserSpeakChunk(job, index);
+        }
+    }
+}
+function playReplyTTS(idx, btn) {
+    if (activeReplyTTS && activeReplyTTS.idx === idx) { toggleReplyTTSPause(activeReplyTTS); return; }
+    stopReplyTTS(true);
+    const m = S.sd?.msgs?.[idx];
+    const text = speechCleanText(m && m.content || '');
+    if (!text) { toast('This reply has no readable text.', 'err'); return; }
+    const chunks = splitSpeechChunks(text);
+    if (!chunks.length) { toast('This reply has no readable text.', 'err'); return; }
+    const job = { idx, btn, chunks, pre: {}, urls: [], controllers: new Set(), audio: null, utterance: null, stopped: false, paused: false, loadingAudio: false, resumeNext: null, chunkIndex: 0, sid: String(S.sid || ''), chatPassword: (S.sd && S.sd.locked && unlockedChatPassword) ? String(unlockedChatPassword) : '', useServer: !!(S.tts && S.tts.enabled && S.tts.configured && S.settings.ttsEnabled !== false) };
+    activeReplyTTS = job;
+    setTTSButton(job, 'playing');
+    if (job.useServer) serverSpeakChunk(job, 0); else browserSpeakChunk(job, 0);
+}
+window.addEventListener('beforeunload', () => stopReplyTTS(true));
+
+async function copyMsg(idx) {
+    const m = S.sd?.msgs[idx]; if (!m) return;
+    if (await copyTextCompat(m.content || '')) toast('Copied', 'suc'); else toast('Could not copy text on this browser.', 'err');
+}
+// --- sticky-bottom scrolling (point 4): ride along with new content only while
+// the person is actually AT the bottom; once they scroll up to read, leave them
+// alone until they scroll back down (or send/regenerate, which re-pins).
+function isNearBottom(el, threshold = 100) { return el.scrollHeight - el.scrollTop - el.clientHeight < threshold; }
+function updateScrollBtn() { $('scrollBtn')?.classList.toggle('show', !stickyBottom); }
+function scrollBottom(force) {
+    const el = $('msgs'); if (!el) return;
+    if (force) stickyBottom = true;
+    if (!stickyBottom) { updateScrollBtn(); return; }
+    el.scrollTop = el.scrollHeight;
+    updateScrollBtn();
+}
+function jumpToBottom() { scrollBottom(true); }
+$('msgs')?.addEventListener('scroll', () => { stickyBottom = isNearBottom($('msgs')); updateScrollBtn(); }, { passive: true });
+// Mobile keyboards resize the viewport on focus/blur right around send-time;
+// re-settle the scroll position once that resize actually happens instead of
+// only right before it, which is what made "auto-scroll" feel like it only
+// caught up once the reply arrived rather than immediately on send.
+window.addEventListener('resize', () => { if (stickyBottom) scrollBottom(true); });
+// --- regenerate: drop this assistant turn (whatever it was — a reply, an
+// image, or an error) and replay the user message right before it. Works
+// uniformly for all three because in each case that preceding user message
+// already holds the exact text (and any image) to replay (point 8).
+async function regenerateMsg(idx) {
+    if (S.busy || !S.sd) return;
+    const msgs = S.sd.msgs;
+    const target = msgs[idx];
+    if (!target || target.role !== 'assistant') return;
+    let uIdx = idx - 1;
+    while (uIdx >= 0 && msgs[uIdx].role !== 'user') uIdx--;
+    if (uIdx < 0) { toast('Nothing to regenerate from.', 'err'); return; }
+    const userMsg = msgs[uIdx];
+    const wasImage = target.type === 'image_result';
+
+    S.busy = true; setSB(true); stickyBottom = true;
+    try {
+        const truncated = await api('truncate_session', { sid: S.sid, idx: uIdx + 1 });
+        if (!truncated || !truncated.ok) { toast((truncated && truncated.error) || 'Could not prepare this message for regeneration.', 'err'); return; }
+        S.sd.msgs = msgs.slice(0, uIdx + 1);
+        document.querySelectorAll('#msgs .msg-row').forEach(row => { if (+row.dataset.idx > uIdx) row.remove(); });
+        if (wasImage) await handleImageGen(userMsg.content, { skipUserAppend: true });
+        else await runAssistantTurn(userMsg.content, userMsg.image_b64 || null, userMsg.image_mime || null, false);
+    } finally {
+        S.busy = false; setSB(false); removeTyping(); renderHistory();
+    }
+}
+function cancelEditMsg(idx) {
+    const m = S.sd?.msgs[idx]; if (!m) return;
+    const row = document.querySelector(`.msg-row[data-idx="${idx}"]`);
+    if (row) row.innerHTML = userRowInnerHtml(m, idx);
+}
+function startEditMsg(idx) {
+    if (S.busy) return;
+    const m = S.sd?.msgs[idx]; if (!m || m.role !== 'user') return;
+    const row = document.querySelector(`.msg-row[data-idx="${idx}"]`);
+    if (!row) return;
+    const imgHtml = m.image_b64 ? `<img class="msg-img" src="data:${safeImageMime(m.image_mime)};base64,${safeBase64(m.image_b64)}" alt="Attached image">` : '';
+    row.innerHTML = `<div class="user-col" style="width:100%;max-width:560px"><div class="bubble edit-bubble">${imgHtml}<textarea class="edit-ta" id="edit-ta-${idx}">${E(m.content)}</textarea><div class="edit-acts"><button class="btn btn-s" onclick="cancelEditMsg(${idx})">Cancel</button><button class="btn btn-p" onclick="saveEditMsg(${idx})">Save & resend</button></div></div></div>`;
+    const ta = $(`edit-ta-${idx}`);
+    autoGrow(ta); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+    ta.addEventListener('input', () => autoGrow(ta));
+}
+async function saveEditMsg(idx) {
+    if (S.busy) return;
+    const m = S.sd?.msgs[idx]; if (!m) return;
+    const ta = $(`edit-ta-${idx}`);
+    const newText = (ta?.value || '').trim();
+    if (!newText) { toast("Message can't be empty.", 'err'); return; }
+
+    const oldText = m.content;
+    S.busy = true; setSB(true); stickyBottom = true;
+    try {
+        const updated = await api('update_msg', { sid: S.sid, idx, content: newText });
+        if (!updated || !updated.ok) { toast((updated && updated.error) || 'Could not save your edit.', 'err'); cancelEditMsg(idx); return; }
+        const truncated = await api('truncate_session', { sid: S.sid, idx: idx + 1 });
+        if (!truncated || !truncated.ok) {
+            m.content = oldText;
+            const rollback = await api('update_msg', { sid: S.sid, idx, content: oldText });
+            cancelEditMsg(idx);
+            toast((truncated && truncated.error) || (rollback && rollback.ok ? 'Could not remove the later messages; your original message was restored.' : 'Could not complete the edit or restore the original message. Please check this chat.'), 'err');
+            return;
+        }
+        m.content = newText;
+        S.sd.msgs = S.sd.msgs.slice(0, idx + 1);
+        document.querySelectorAll('#msgs .msg-row').forEach(row => { if (+row.dataset.idx > idx) row.remove(); });
+        const row = document.querySelector(`.msg-row[data-idx="${idx}"]`);
+        if (row) row.innerHTML = userRowInnerHtml(m, idx);
+        await runAssistantTurn(newText, m.image_b64 || null, m.image_mime || null, false);
+    } finally {
+        S.busy = false; setSB(false); removeTyping(); renderHistory();
+    }
+}
+async function downloadImageMsg(idx) {
+    const m = S.sd?.msgs[idx]; if (!m || !m.image_b64) return;
+    const src = safeMediaUrl(m.image_b64);
+    if (!src) { toast('This image URL is not safe to download.', 'err'); return; }
+    const name = `nex-ai-image-${Date.now()}.${({ 'image/jpeg':'jpg', 'image/webp':'webp', 'image/gif':'gif', 'image/avif':'avif' })[safeImageMime(m.image_mime)] || 'png'}`;
+    const doDownload = href => {
+        const a = document.createElement('a'); a.href = href; a.download = name; a.rel = 'noopener noreferrer';
+        document.body.appendChild(a); a.click(); a.remove();
+    };
+    let sameOrigin = false;
+    try { sameOrigin = src.startsWith('data:') || new URL(src, window.location.href).origin === window.location.origin; } catch (_) {}
+    if (sameOrigin) { doDownload(src); return; }
+    try {
+        const response = await fetch(src, { mode: 'cors', credentials: 'omit' });
+        if (!response.ok) throw new Error('Download failed');
+        const blob = await response.blob(); const objectUrl = URL.createObjectURL(blob);
+        doDownload(objectUrl); setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
+    } catch (_) {
+        // Some providers do not allow cross-origin download fetches. Keep the app
+        // open and let the browser show the remote image in a separate tab instead.
+        const opened = window.open(src, '_blank', 'noopener,noreferrer');
+        if (!opened) toast('This image host blocks direct download. Open the image in a new tab and use Save image.', 'warn');
+    }
+}
+async function copyImageMsg(idx) {
+    const m = S.sd?.msgs[idx]; if (!m || !m.image_b64) return;
+    const src = safeMediaUrl(m.image_b64);
+    if (!src) { toast('This image URL is not safe to copy.', 'err'); return; }
+    if (!navigator.clipboard || !window.ClipboardItem) { toast("Copying images isn't supported on this browser — try Download instead.", 'err'); return; }
+    try {
+        const response = await fetch(src); // same-origin saved-image endpoints need the login cookie; remote URLs use normal same-origin credential rules.
+        if (!response.ok) throw new Error('Could not fetch image');
+        const blob = await response.blob();
+        const mime = safeImageMime(blob.type || m.image_mime);
+        const safeBlob = blob.type === mime ? blob : new Blob([blob], { type: mime });
+        await navigator.clipboard.write([new ClipboardItem({ [mime]: safeBlob })]);
+        toast('Image copied', 'suc');
+    } catch (_) { toast('Could not copy the image. Try Download instead.', 'err'); }
+}
+function showTyping(mode) {
+    if ($('ty-r')) return; // idempotent guard — never stack a second "typing" bubble
+    mode = mode || 'thinking';
+    const label = mode === 'analysing' ? 'Analysing' : 'Thinking';
+    const style = S.settings.loadingStyle || 'dots';
+    const animMap = {
+        dots: '<div class="anim-dots"><span></span><span></span><span></span></div>',
+        pulse: '<div class="anim-pulse"></div>',
+        wave: '<div class="anim-wave"><span></span><span></span><span></span><span></span></div>',
+        shimmer: '',
+    };
+    const icon = animMap[style] || animMap.dots;
+    // Dots already read as "in progress" on their own — an extra "…" right next to
+    // them just doubled up the same dot motif and looked cluttered. Other styles
+    // don't have that overlap, so they keep it.
+    const suffix = style === 'dots' ? '' : '…';
+    const labelCls = style === 'shimmer' ? 'typing-label anim-shimmer' : 'typing-label';
+    const iconHtml = style === 'shimmer' ? '' : `<div class="typing-anim-pill">${icon}</div>`;
+    const el = document.createElement('div');
+    el.id = 'ty-r'; el.className = 'msg-row ai';
+    el.innerHTML = `<div class="msg-ai-ic">${modelLogoHtml(getM())}</div><div class="typing-wrap">${iconHtml}<span class="${labelCls}">${label}${suffix}</span></div>`;
+    $('msgs').appendChild(el);
+    scrollBottom(true);
+}
+function removeTyping() { $('ty-r')?.remove(); }
+async function appendErrorMsg(text) {
+    if (!S.sd || !S.sid) { toast(text, 'err'); return; }
+    const idx = S.sd.msgs.length;
+    const em = { role: 'assistant', type: 'error', content: String(text || 'Something went wrong.'), ts: Date.now() };
+    S.sd.msgs.push(em); appendMsg(em, idx);
+    const saved = await api('append_msg', { sid: S.sid, role: 'assistant', type: 'error', content: em.content });
+    if (!saved || !saved.ok) toast('The error message could not be saved to history.', 'warn');
+}
+
+/* ---------------------------------------------------------------- vision fallback (deterministic, multi-candidate) */
+function getVisionModels() { return sortedModels().filter(m => m.vision); }
+async function describeImageWithFallback(imgB64, imgMime, userText) {
+    const candidates = getVisionModels().filter(vm => vm.id !== S.active && (vm.provider === 'puter' || firstUsableKey(vm.provider)));
+    if (!candidates.length) return { ok: false, note: 'No vision-capable model with an API key is available.' };
+    for (const vm of candidates) {
+        try {
+            const vk = getKeyForModel(vm);
+            const res = await callChatUnified(vm, vk, [{ role: 'user', content: userText || 'Describe this image in detail.', image_b64: imgB64, image_mime: imgMime }], false);
+            if (res && res.content) return { ok: true, text: res.content, modelName: vm.name };
+        } catch (e) { if (e && e.name === 'AbortError') throw e; /* try next candidate silently */ }
+    }
+    return { ok: false, note: 'Every available vision model failed to analyze the image.' };
+}
+
+/* ---------------------------------------------------------------- unified provider call (puter vs backend) */
+async function callChatUnified(m, k, apiMsgs, stream, onToken, maxTok, requestId) {
+    rpmRegisterRequest();
+    if (m.provider === 'puter') return callPuterChat(m, apiMsgs, stream, onToken, () => generationStillCurrent(requestId));
+    if (stream) return callBackendStream(m, k, apiMsgs, onToken, maxTok);
+    const backendRequestId = 'nx_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+    const d = await api('chat', { model_id: m.id, key_id: k ? k.id : 'auto', messages: apiMsgs, sid: S.sid || '', stitle: (S.sd && S.sd.title) || '', persist_reply: true, request_id: backendRequestId, max_tokens: maxTok || undefined, __abortable: true });
+    if (!d || d.error) throw new Error((d && d.error) || 'Request failed');
+    return d;
+}
+let puterActiveIterator = null;
+async function callPuterChat(m, apiMsgs, stream, onToken, isCurrent = () => true) {
+    if (typeof puter === 'undefined' || !puter.ai || !puter.ai.chat) throw new Error('Puter Cloud is unavailable right now.');
+    const last = apiMsgs[apiMsgs.length - 1];
+    let resp;
+    if (last && last.image_b64 && last.image_mime) {
+        const dataUrl = 'data:' + last.image_mime + ';base64,' + last.image_b64;
+        resp = await puter.ai.chat(last.content || 'Describe this image in detail.', dataUrl, { model: m.mid, stream: !!stream });
+    } else {
+        const msgs = apiMsgs.map(x => ({ role: x.role, content: x.content }));
+        resp = await puter.ai.chat(msgs, { model: m.mid, stream: !!stream });
+    }
+    if (!isCurrent()) throw new DOMException('Generation stopped', 'AbortError');
+    if (stream && resp && typeof resp[Symbol.asyncIterator] === 'function') {
+        let full = ''; const iterator = resp[Symbol.asyncIterator](); puterActiveIterator = iterator;
+        try {
+            while (isCurrent()) { const step = await iterator.next(); if (step.done) break; const t = step.value?.text || ''; if (t) { full += t; onToken && onToken(t); } }
+        } finally { if (puterActiveIterator === iterator) puterActiveIterator = null; }
+        if (!isCurrent()) throw new DOMException('Generation stopped', 'AbortError');
+        return { content: full, input_tok: 0, output_tok: 0 };
+    }
+    if (!isCurrent()) throw new DOMException('Generation stopped', 'AbortError');
+    const text = typeof resp === 'string' ? resp : (resp?.message?.content || resp?.text || JSON.stringify(resp));
+    return { content: text, input_tok: 0, output_tok: 0 };
+}
+async function callBackendStream(m, k, apiMsgs, onToken, maxTok) {
+    let r;
+    try {
+        r = await fetch(BACKEND, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'stream', model_id: m.id, key_id: k ? k.id : 'auto', messages: apiMsgs, sid: S.sid || '', stitle: (S.sd && S.sd.title) || '', chatPassword: unlockedChatPassword || undefined, persist_reply: true, request_id: 'nx_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8), max_tokens: maxTok || undefined }), signal: S.abortCtrl ? S.abortCtrl.signal : undefined });
+    } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+        throw new Error('Could not reach the server. Check your connection and try again.');
+    }
+    if (!r.ok && r.status === 401) { $('app').style.display = 'none'; $('gate').classList.remove('hide'); throw new Error('Session expired'); }
+    const ctype = r.headers.get('content-type') || '';
+    if (!ctype.includes('text/event-stream')) {
+        // The host cut the request short (slow reply) and sent its own error page
+        // instead of our stream — surface that plainly rather than silently
+        // reading the HTML as noise and returning an empty reply (point 7).
+        throw new Error(r.ok ? 'Unexpected response from the server. Please try again.' : `Server took too long or hit an error (status ${r.status}). Please try again.`);
+    }
+    const reader = r.body.getReader(); const decoder = new TextDecoder();
+    let buf = '', full = '', usage = { in: 0, out: 0 }, gotError = null, completed = false, persisted = null;
+    while (true) {
+        const { done, value } = await reader.read(); if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf('\n\n')) !== -1) {
+            const chunk = buf.slice(0, idx); buf = buf.slice(idx + 2);
+            if (!chunk.startsWith('data:')) continue;
+            let p; try { p = JSON.parse(chunk.slice(5).trim()); } catch (e) { continue; }
+            if (p.t) { full += p.t; onToken && onToken(p.t); }
+            if (p.error) gotError = p.error;
+            if (p.done) { usage = { in: p.in || 0, out: p.out || 0 }; completed = true; persisted = (typeof p.persisted === 'boolean') ? p.persisted : null; }
+        }
+    }
+    if (!completed) throw new Error(gotError || (full ? 'The stream ended before the reply was completed.' : 'The server ended the stream without a reply. Please try again.'));
+    // Providers can emit a moderation/safety warning and still send a final done
+    // event with useful text. Treat that as a completed reply, not a transport
+    // failure, otherwise the user sees an erroneous duplicate error message.
+    if (gotError) toast('Model warning: ' + gotError, 'warn');
+    return { content: full, input_tok: usage.in, output_tok: usage.out, persisted, warning: gotError };
+}
+
+/* ---------------------------------------------------------------- image generation flow */
+function imgElementToDataUrl(imgElOrUrl) {
+    return new Promise((resolve, reject) => {
+        const src = (imgElOrUrl && imgElOrUrl.src) ? imgElOrUrl.src : imgElOrUrl;
+        fetch(src).then(r => r.blob()).then(blob => {
+            const fr = new FileReader(); fr.onload = () => resolve(fr.result); fr.onerror = reject; fr.readAsDataURL(blob);
+        }).catch(reject);
+    });
+}
+function showImageSkeleton() {
+    removeImageSkeleton();
+    const el = document.createElement('div');
+    el.id = 'img-skel'; el.className = 'msg-row ai';
+    el.innerHTML = `<div class="msg-ai-ic">${modelLogoHtml(getM())}</div><div class="msg-body"><div class="img-skel-box"><div class="img-skel-icon">${ICO_IMG_PLACEHOLDER}</div></div><div class="img-skel-label">Creating your image…</div></div>`;
+    $('msgs').appendChild(el);
+    scrollBottom(true);
+}
+function removeImageSkeleton() { $('img-skel')?.remove(); }
+async function handleImageGen(prompt, opts) {
+    opts = opts || {};
+    const requestId = opts.requestId == null ? null : opts.requestId;
+    const isCurrent = () => requestId == null || requestId === S.requestSeq;
+    if (!prompt) { toast('Type a description of the image you want first.', 'err'); return; }
+    if (!S.sid || !S.sd) {
+        const ns = await api('new_session', requestId == null ? {} : { __abortable:true });
+        if (!isCurrent()) return;
+        if (!ns || ns.error) { toast((ns && ns.error) || 'Could not start a chat', 'err'); return; }
+        S.sid = ns.id; S.sd = { id: ns.id, title: ns.title, msgs: [] }; S.sessions.unshift(ns); renderHistory();
+    }
+    goChat();
+    if (!opts.skipUserAppend) {
+        const umsg = { role: 'user', content: prompt, ts: Date.now() };
+        const userIndex = S.sd.msgs.length;
+        S.sd.msgs.push(umsg); appendMsg(umsg, userIndex, true);
+        const savedUser = await api('append_msg', Object.assign({ sid: S.sid, role: 'user', content: prompt, set_title: S.sd.msgs.length === 1 ? prompt : undefined }, requestId == null ? {} : { __abortable:true }));
+        if (!isCurrent()) return;
+        if (!savedUser || !savedUser.ok) {
+            S.sd.msgs.pop(); document.querySelector(`#msgs .msg-row[data-idx="${userIndex}"]`)?.remove();
+            toast((savedUser && savedUser.error) || 'Prompt could not be saved. Image generation was cancelled.', 'err');
+            renderHistory(); return;
+        }
+        if (savedUser.title) { S.sd.title = savedUser.title; const ss = S.sessions.find(x => x.id === S.sid); if (ss) ss.title = savedUser.title; }
+        renderHistory();
+    }
+    if (!isCurrent()) return;
+    showImageSkeleton();
+    try {
+        const m = getM(); if (!m) throw new Error('Pick a model first.');
+        rpmRegisterRequest();
+        let imgDataUrl, caption = '';
+        if (m.provider === 'puter') {
+            if (typeof puter === 'undefined' || !puter.ai || !puter.ai.txt2img) throw new Error('Puter Cloud is unavailable right now.');
+            const imgEl = await puter.ai.txt2img(prompt);
+            if (!isCurrent()) return;
+            imgDataUrl = await imgElementToDataUrl(imgEl);
+        } else if (m.imageGen || m.provider === 'pollinations') {
+            const res = await api('image_gen', Object.assign({ model_id: m.id, key_id: S.activeKey, prompt: prompt }, requestId == null ? {} : { __abortable:true }));
+            if (!isCurrent()) return;
+            if (!res || res.error) throw new Error((res && res.error) || 'Image generation failed');
+            imgDataUrl = res.image_b64 ? (`data:${res.image_mime || 'image/png'};base64,` + res.image_b64) : await imgElementToDataUrl(res.image_url).catch(() => res.image_url);
+            caption = res.caption || '';
+        } else {
+            throw new Error(m.name + ' does not generate images. Pick a Puter or image-enabled model.');
+        }
+        if (!isCurrent()) return;
+        removeImageSkeleton();
+        const amsg = { role: 'assistant', type: 'image_result', content: prompt, caption, image_b64: imgDataUrl, ts: Date.now() };
+        S.sd.msgs.push(amsg); appendMsg(amsg, S.sd.msgs.length - 1);
+        const savedImage = await api('append_msg', Object.assign({ sid: S.sid, role: 'assistant', type: 'image_result', content: prompt, image_b64: imgDataUrl, caption }, requestId == null ? {} : { __abortable:true }));
+        if (!isCurrent()) return;
+        if (!savedImage || !savedImage.ok) toast('Image generated, but it could not be saved to history. Download it before leaving this chat.', 'err');
+    } catch (e) {
+        removeImageSkeleton();
+        if (!isCurrent() || (e && e.name === 'AbortError')) return;
+        await appendErrorMsg('Image generation failed: ' + e.message);
+    } finally {
+        if (isCurrent()) renderHistory();
+    }
+}
+
+function requestedImageCount(query) {
+    const q = String(query || '');
+    const patterns = [
+        /\b(\d{1,2})\s*(?:images?|pictures?|pics?|photos?)\b/i,
+        /\b(\d{1,2})\b(?:(?![.!?\n]).){0,50}\b(?:images?|pictures?|pics?|photos?)\b/i,
+        /\b(?:want|give|show|find|get|need|search(?:\s+for)?)\s+(\d{1,2})\s*(?:images?|pictures?|pics?|photos?)\b/i,
+        /\b(?:images?|pictures?|pics?)\s*(?:x|:)?\s*(\d{1,2})\b/i
+    ];
+    for (const re of patterns) {
+        const m = q.match(re);
+        if (m) return Math.max(1, Math.min(20, parseInt(m[1], 10) || 1));
+    }
+    return 0;
+}
+
+/* ---------------------------------------------------------------- tool-result memory (avoid repeating the same links/images) */
+function collectSeenUrls() {
+    const urls = [];
+    (S.sd?.msgs || []).forEach(m => { if (m.type === 'search_result' && Array.isArray(m.search_results)) m.search_results.forEach(r => r.url && urls.push(r.url)); });
+    return urls.slice(-120);
+}
+function collectSeenImageUrls() {
+    const urls = [];
+    (S.sd?.msgs || []).forEach(m => { if (m.type === 'imgsearch_result' && Array.isArray(m.images)) m.images.forEach(i => (i.source_url || i.url) && urls.push(i.source_url || i.url)); });
+    return urls.slice(-200);
+}
+
+/* ---------------------------------------------------------------- image follow-up auto-detection (point 10) */
+// If the user doesn't attach a new photo but their message still sounds like it's
+// asking about the last one ("what color is it", "படம் பத்தி சொல்லு"), we quietly
+// re-attach that same image for THIS turn only — so they don't have to re-upload,
+// but we also don't burn tokens resending it on every unrelated follow-up.
+const IMAGE_REF_RE = /\b(image|photo|picture|pic\.?|img|screenshot|drawing|diagram|sketch|graph|chart|it|this|that)\b|படம்|புகைப்படம்|இதில்|அதில்|இது|அது/i;
+function mightReferToImage(t) { return IMAGE_REF_RE.test(t || ''); }
+function getLastImage() {
+    if (S.sd && S.sd.lastImage) return S.sd.lastImage;
+    const withImg = (S.sd?.msgs || []).slice().reverse().find(m => m.role === 'user' && m.image_b64);
+    if (withImg && S.sd) { S.sd.lastImage = { b64: withImg.image_b64, mime: withImg.image_mime }; return S.sd.lastImage; }
+    return null;
+}
+
+/* ---------------------------------------------------------------- image-generation intent auto-detection (point 9) */
+// A generation verb sitting right next to an image-noun ("draw ... a picture",
+// "create an image of ...") is a strong enough signal to just generate it —
+// without requiring the ✨ tool to be switched on first. Deliberately verb-led
+// (rather than any message merely containing "image") so it doesn't fire on
+// "explain this image" / "what's in this photo", which are vision follow-ups,
+// not generation requests.
+const IMAGE_GEN_INTENT_RE = /\b(generate|draw|paint|sketch|render)\s+(?:me\s+|us\s+)?(?:an?\s+)?(?:image|picture|photo|pic|illustration|artwork|drawing|logo|wallpaper|poster|icon|graphic|art)\b|\b(create|make|design)\s+(?:me\s+|us\s+)?(?:an?\s+)?(?:image|picture|photo|pic|illustration|artwork|drawing|logo|wallpaper|poster|icon|graphic|art)\s+(?:of|showing|with|for|about)\b|படம்\s*(?:வரை|வரைந்து|உருவாக்கு|போடு|பண்ணு)/i;
+function mightWantImageGen(t) { return IMAGE_GEN_INTENT_RE.test(t || ''); }
+function modelCanGenerateImages(m) { return !!(m && (m.imageGen || m.provider === 'puter' || m.provider === 'pollinations')); }
+
+/* ---------------------------------------------------------------- Gemini Live + smart composer */
+const LIVE = { active:false, ready:false, ws:null, sid:null, model:'', mic:false, stream:null, ctxIn:null, ctxOut:null, proc:null, analyser:null, nextAt:0, sources:[], pending:[], currentUser:null, currentAssistant:null, ignoreInputTranscript:false, stopping:false, textMode:'rt', textFallbackTried:false, lastText:null };
+function liveAudioContext() { return window.AudioContext || window.webkitAudioContext; }
+function liveCreateMessage(role, initial='') {
+    if (!S.sd || !S.sid || String(S.sid) !== String(LIVE.sid)) return null;
+    const msg={role,content:String(initial||''),ts:Date.now(),live:true}; const idx=S.sd.msgs.length; S.sd.msgs.push(msg); appendMsg(msg,idx,true); renderHistory(); updChatMeta();
+    msg._idx=idx; return msg;
+}
+function liveUpdateMessage(msg) {
+    if (!msg || msg._idx == null || !S.sd || String(S.sid)!==String(LIVE.sid)) return;
+    const row=document.querySelector(`.msg-row[data-idx="${msg._idx}"]`); if(!row) return;
+    if(msg.role==='user') { const bubble=row.querySelector('.bubble'); if(bubble) bubble.textContent=msg.content; }
+    else { const body=row.querySelector('.mtext'); if(body) body.innerHTML=mdToHtml(msg.content); }
+    scrollBottom();
+}
+async function livePersist(msg) {
+    if (!msg || msg._saved || !msg.content.trim() || !LIVE.sid) return;
+    if (String(S.sid)!==String(LIVE.sid)) return;
+    const data={sid:LIVE.sid,role:msg.role,content:msg.content};
+    if (msg.role==='user' && S.sd && S.sd.title==='New Chat' && S.settings.autoTitle!=='0') data.set_title=msg.content;
+    const saved=await api('append_msg',data); if(saved && saved.ok) { msg._saved=true; if(saved.title) { S.sd.title=saved.title; const meta=S.sessions.find(x=>String(x.id)===String(LIVE.sid)); if(meta) meta.title=saved.title; renderHistory(); updChatMeta(); } }
+    else if(saved && saved.error) toast('Live transcript could not be saved: '+saved.error,'err');
+}
+async function liveEnsureSession() {
+    if (S.sid && S.sd) { LIVE.sid=S.sid; return true; }
+    const ns=await api('new_session'); if(!ns || ns.error) { toast((ns&&ns.error)||'Could not start a chat for Gemini Live.','err'); return false; }
+    S.sid=ns.id; S.sd={id:ns.id,title:ns.title,msgs:[]}; S.sessions.unshift(ns); LIVE.sid=ns.id; renderHistory(); goChat(); return true;
+}
+function livePlayPcm(b64) {
+    if(!LIVE.ctxOut) return;
+    try { const bin=atob(b64), n=bin.length>>1, buf=LIVE.ctxOut.createBuffer(1,n,24000), ch=buf.getChannelData(0);
+        for(let i=0;i<n;i++){const v=bin.charCodeAt(2*i)|(bin.charCodeAt(2*i+1)<<8);ch[i]=(v>32767?v-65536:v)/32768;}
+        const src=LIVE.ctxOut.createBufferSource();src.buffer=buf;src.connect(LIVE.ctxOut.destination);const when=Math.max(LIVE.ctxOut.currentTime+0.02,LIVE.nextAt);src.start(when);LIVE.nextAt=when+buf.duration;LIVE.sources.push(src);src.onended=()=>{LIVE.sources=LIVE.sources.filter(x=>x!==src)};
+    } catch(e) { console.warn('Gemini Live audio chunk skipped',e); }
+}
+function liveStopAudio() { LIVE.sources.forEach(x=>{try{x.stop()}catch(_){}});LIVE.sources=[];LIVE.nextAt=0; }
+async function liveStartMic() {
+    if(!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) { toast('Microphone needs HTTPS. You can still type to Gemini Live.','warn'); return false; }
+    try {
+        LIVE.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,channelCount:1}});
+        const C=liveAudioContext(); if(!C) throw new Error('AudioContext is not supported');
+        LIVE.ctxIn=new C(); const source=LIVE.ctxIn.createMediaStreamSource(LIVE.stream);
+        LIVE.proc=LIVE.ctxIn.createScriptProcessor(4096,1,1); const quiet=LIVE.ctxIn.createGain(); quiet.gain.value=0; source.connect(LIVE.proc); LIVE.proc.connect(quiet); quiet.connect(LIVE.ctxIn.destination);
+        LIVE.proc.onaudioprocess=e=>{
+            const ws=LIVE.ws; if(!LIVE.active || !LIVE.ready || !ws || ws.readyState!==1) return;
+            const f=e.inputBuffer.getChannelData(0), ratio=LIVE.ctxIn.sampleRate/16000, n=Math.floor(f.length/ratio), pcm=new Int16Array(n);
+            for(let i=0;i<n;i++){const a=Math.floor(i*ratio),b=Math.min(f.length,Math.floor((i+1)*ratio));let v=0;for(let j=a;j<b;j++)v+=f[j];v/=Math.max(1,b-a);pcm[i]=Math.max(-1,Math.min(1,v))*32767;}
+            const u=new Uint8Array(pcm.buffer);let bin='';for(let i=0;i<u.length;i+=0x8000)bin+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));
+            try{ws.send(JSON.stringify({realtimeInput:{audio:{data:btoa(bin),mimeType:'audio/pcm;rate=16000'}}}));}catch(_){ }
+        };
+        LIVE.mic=true; return true;
+    } catch(e) { toast('Microphone could not start. You can still type to Live.','warn'); return false; }
+}
+async function connectGeminiLive() {
+    if(!LIVE.active) return;
+    const activeModel=getM(); const selectedKey=(activeModel && activeModel.provider==='gemini') ? S.activeKey : 'auto';
+    const token=await api('gemini_live_token',{key_id:selectedKey || 'auto'});
+    if(!LIVE.active) return;
+    if(!token || !token.ok || !token.ws_url) { stopGeminiLive(true); toast((token&&token.error)||'Could not create a Gemini Live session.','err'); return; }
+    LIVE.model=String(token.model||'').replace(/^models\//,'');
+    try {
+        const ws=new WebSocket(token.ws_url); LIVE.ws=ws;
+        ws.onopen=()=>{
+            if(!LIVE.active || ws!==LIVE.ws) return;
+            const setup={setup:{model:token.model,generationConfig:{responseModalities:['AUDIO'],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:'Puck'}}}},inputAudioTranscription:{},outputAudioTranscription:{}}};
+            const persona=String(S.settings.systemPrompt||'').trim(); if(persona) setup.setup.systemInstruction={parts:[{text:persona}]};
+            ws.send(JSON.stringify(setup));
+        };
+        ws.onmessage=async ev=>{let raw=ev.data;if(raw instanceof Blob) raw=await raw.text();let m;try{m=JSON.parse(raw)}catch(_){return}liveHandleMessage(m,ws);};
+        ws.onerror=()=>{};
+        ws.onclose=ev=>{
+            if(ws!==LIVE.ws || !LIVE.active || LIVE.stopping) return;
+            const last=LIVE.lastText;
+            const formatReject=last && !last.answered && !LIVE.textFallbackTried && (ev.code===1007 || ev.code===1008 || /invalid|argument|not supported|unsupported|precondition/i.test(String(ev.reason||'')));
+            if(formatReject) {
+                LIVE.textMode=LIVE.textMode==='rt'?'cc':'rt'; LIVE.textFallbackTried=true;
+                LIVE.pending.unshift(last.text); LIVE.lastText=null; LIVE.ws=null; LIVE.ready=false;
+                toast('Switching Gemini Live text format and reconnecting…','warn');
+                setTimeout(()=>{if(LIVE.active) connectGeminiLive().catch(e=>{if(LIVE.active){stopGeminiLive(true);toast('Gemini Live reconnect failed: '+(e.message||'Unknown error'),'err');}});},350);
+                return;
+            }
+            LIVE.ready=false; stopGeminiLive(true); toast('Gemini Live disconnected'+(ev.code?' (code '+ev.code+')':'')+'.','warn');
+        };
+    } catch(e) { stopGeminiLive(true); toast('Could not open Gemini Live: '+e.message,'err'); }
+}
+async function startGeminiLive() {
+    if(LIVE.active) { stopGeminiLive(false); return; }
+    if(S.busy) forceStopReply(true);
+    if(!window.isSecureContext) { toast('Gemini Live requires HTTPS on this site.','err'); return; }
+    LIVE.active=true; LIVE.ready=false; LIVE.stopping=false; LIVE.pending=[]; LIVE.currentUser=null; LIVE.currentAssistant=null; LIVE.ignoreInputTranscript=false; LIVE.nextAt=0; LIVE.textMode='rt'; LIVE.textFallbackTried=false; LIVE.lastText=null;
+    updateComposerMode('l'); updateComposerMode('c'); toast('Connecting Gemini Live…');
+    const C=liveAudioContext();
+    try { if(!LIVE.ctxOut && C) LIVE.ctxOut=new C({sampleRate:24000}); if(LIVE.ctxOut?.state==='suspended') await LIVE.ctxOut.resume(); }
+    catch(_) { stopGeminiLive(true); toast('This browser cannot play Gemini Live audio.','err'); return; }
+    // Request mic permission and activate audio directly from the user's click,
+    // before the new-chat network request can consume the browser's user gesture.
+    await liveStartMic();
+    if(!await liveEnsureSession()) { stopGeminiLive(true); return; }
+    try { await connectGeminiLive(); }
+    catch(e) { if(LIVE.active) { stopGeminiLive(true); toast('Could not start Gemini Live: '+(e.message||'Unknown error'),'err'); } }
+}
+function liveSendPending() {
+    const ws=LIVE.ws; if(!ws || ws.readyState!==1 || !LIVE.ready) return;
+    const q=LIVE.pending.splice(0); q.forEach(t=>liveSendText(t));
+}
+function liveSendText(text) {
+    text=String(text||''); const ws=LIVE.ws; if(!ws || ws.readyState!==1 || !LIVE.ready) { LIVE.pending.push(text); return false; }
+    try { LIVE.lastText={text,at:Date.now(),answered:false}; const payload=LIVE.textMode==='rt'?{realtimeInput:{text}}:{clientContent:{turns:[{role:'user',parts:[{text}]}],turnComplete:true}}; ws.send(JSON.stringify(payload)); return true; }
+    catch(e) { toast('Could not send text to Gemini Live.','err'); return false; }
+}
+async function sendGeminiLiveText(text) {
+    text=String(text||'').trim(); if(!text) return;
+    if(!LIVE.active) { await startGeminiLive(); if(!LIVE.active) return; }
+    if(!S.sd || String(S.sid)!==String(LIVE.sid)) return;
+    LIVE.ignoreInputTranscript=true;
+    const msg=liveCreateMessage('user',text); LIVE.currentUser=msg;
+    if(msg) await livePersist(msg);
+    liveSendText(text);
+    const field=( $('lta') && $('lta').value.trim()===text ) ? $('lta') : $('cta'); if(field){field.value='';autoGrow(field);}
+    updateComposerMode('l'); updateComposerMode('c');
+}
+function liveHandleMessage(m, ws) {
+    if(ws!==LIVE.ws || !LIVE.active) return;
+    if(m.setupComplete) { LIVE.ready=true; toast('Gemini Live connected. Speak or type a message.','suc'); liveSendPending(); updateComposerMode('l');updateComposerMode('c');return; }
+    if(m.goAway) { toast('Gemini Live is preparing to reconnect.','warn'); return; }
+    const sc=m.serverContent; if(!sc) return;
+    if(LIVE.lastText) LIVE.lastText.answered=true;
+    if(sc.interrupted) liveStopAudio();
+    for(const part of (sc.modelTurn?.parts||[])) if(part.inlineData && /audio\/pcm/i.test(part.inlineData.mimeType||'')) livePlayPcm(part.inlineData.data);
+    if(sc.inputTranscription?.text && !LIVE.ignoreInputTranscript) {
+        if(!LIVE.currentUser) LIVE.currentUser=liveCreateMessage('user','');
+        if(LIVE.currentUser) { LIVE.currentUser.content+=String(sc.inputTranscription.text); liveUpdateMessage(LIVE.currentUser); }
+    }
+    if(sc.outputTranscription?.text) {
+        if(!LIVE.currentAssistant) LIVE.currentAssistant=liveCreateMessage('assistant','');
+        if(LIVE.currentAssistant) { LIVE.currentAssistant.content+=String(sc.outputTranscription.text); liveUpdateMessage(LIVE.currentAssistant); }
+    }
+    if(sc.turnComplete) {
+        const user=LIVE.currentUser, assistant=LIVE.currentAssistant;
+        LIVE.currentUser=null; LIVE.currentAssistant=null; LIVE.ignoreInputTranscript=false; LIVE.lastText=null;
+        if(user) livePersist(user); if(assistant) livePersist(assistant);
+    }
+}
+function stopGeminiLive(silent=false) {
+    const pendingUser=LIVE.currentUser, pendingAssistant=LIVE.currentAssistant;
+    if(pendingUser && pendingUser.content.trim()) livePersist(pendingUser);
+    if(pendingAssistant && pendingAssistant.content.trim()) livePersist(pendingAssistant);
+    LIVE.stopping=true; LIVE.active=false; LIVE.ready=false; LIVE.pending=[]; LIVE.ignoreInputTranscript=false; LIVE.lastText=null;
+    const ws=LIVE.ws; LIVE.ws=null; try{if(ws) ws.close(1000,'User ended session')}catch(_){}
+    liveStopAudio(); try{if(LIVE.proc){LIVE.proc.onaudioprocess=null;LIVE.proc.disconnect();}}catch(_){}
+    if(LIVE.stream) LIVE.stream.getTracks().forEach(t=>t.stop()); LIVE.stream=null;
+    try{LIVE.ctxIn?.close();}catch(_){} try{LIVE.ctxOut?.close();}catch(_){}
+    LIVE.ctxIn=LIVE.ctxOut=null; LIVE.proc=null; LIVE.mic=false; LIVE.currentUser=null; LIVE.currentAssistant=null; LIVE.sid=null; LIVE.model='';
+    setTimeout(()=>{LIVE.stopping=false;},0);
+    updateComposerMode('l'); updateComposerMode('c'); if(!silent) toast('Gemini Live ended.');
+}
+/* ---------------------------------------------------------------- send message (bug fixes: sync lock + cancellable generation) */
+function composerHasPayload(side) {
+    const field = $(side === 'l' ? 'lta' : 'cta');
+    return !!((field && field.value.trim()) || (pending && pending[side] && pending[side].data) || (pendingMedia && pendingMedia[side]));
+}
+function setSB(busy) { ['l', 'c'].forEach(side => updateComposerMode(side)); }
+function updateComposerMode(side) {
+    const send=$(side+'snd'); if(!send) return; send.hidden=false;
+    const busy=!!S.busy, hasContent=composerHasPayload(side), live=!!LIVE.active;
+    send.disabled=false;
+    send.classList.toggle('is-busy',busy); send.classList.toggle('is-live',live);
+    send.innerHTML=busy?ICO_STOP:(hasContent?ICO_SEND:ICO_VOICE);
+    send.title=busy?'Stop generation':(hasContent?(live?'Send to Gemini Live':'Send message'):(live?'End Gemini Live session':'Start Gemini Live voice'));
+    send.setAttribute('aria-label',send.title); send.setAttribute('aria-busy',busy?'true':'false');
+    send.onclick=()=>composerAction(side);
+}
+function forceStopReply(silent=false) {
+    if(!S.busy) return false;
+    const ctrl=S.abortCtrl; S.requestSeq=(S.requestSeq||0)+1; S.abortCtrl=null; S.busy=false;
+    try{ctrl?.abort();}catch(_){}
+    try{if(puterActiveIterator && typeof puterActiveIterator.return==='function') Promise.resolve(puterActiveIterator.return()).catch(()=>{});}catch(_){}
+    puterActiveIterator=null;
+    removeTyping(); removeImageSkeleton(); setSB(false);
+    if(!silent) toast('Generation stopped. You can continue in this chat or switch chats.','suc');
+    return true;
+}
+async function composerAction(side) {
+    if(S.busy) { forceStopReply(false); return; }
+    const field=$(side==='l'?'lta':'cta'), text=(field?.value||'').trim();
+    if(text) { if(LIVE.active) await sendGeminiLiveText(text); else await sendMsg(text,side); return; }
+    if(composerHasPayload(side)) { await sendMsg('',side); return; }
+    await startGeminiLive();
+}
+async function doL(){await composerAction('l');}
+async function doC(){await composerAction('c');}
+$('lta')?.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();doL();}});
+$('cta')?.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();doC();}});
+
+async function sendMsg(text, side) {
+    if (S.busy) return; // guarded synchronously below too, but keep for direct callers
+    text = (text || '').trim();
+    const img = pending[side] || {};
+    if (!text && !img.data && !pendingMedia[side]) return;
+    if (!getM()) { toast('Pick a model first.', 'err'); return; }
+
+    const activeM = getM();
+    const autoImageIntent = !img.data && mightWantImageGen(text) && modelCanGenerateImages(activeM);
+    const wantsImageGeneration = !img.data && (activeM.provider === 'pollinations' || autoImageIntent);
+
+    S.busy = true; const requestId = ++S.requestSeq; S.abortCtrl = new AbortController(); setSB(true); // lock immediately to prevent duplicate sends
+    const composer = $(side === 'l' ? 'lta' : 'cta');
+    try {
+        if (wantsImageGeneration) {
+            if (composer && composer.value.trim() === text) { composer.value = ''; autoGrow(composer); updateComposerMode(side); }
+            await handleImageGen(text, { requestId }); if (requestId === S.requestSeq) clearPendingImage(side); return;
+        }
+
+        if (!S.sid || !S.sd) {
+            const ns = await api('new_session', { __abortable: true });
+            if (requestId !== S.requestSeq) return;
+            if (!ns || ns.error) { toast((ns && ns.error) || 'Could not start a chat', 'err'); return; }
+            S.sid = ns.id; S.sd = { id: ns.id, title: ns.title, msgs: [] }; S.sessions.unshift(ns); renderHistory();
+        }
+        goChat();
+
+        let attachments = null; turnFileText = '';
+        const pm = pendingMedia[side];
+        if (pm) {
+            if (/\.(txt|md|csv|json)$/i.test(pm.name)) { try { turnFileText = (await pm.file.text()).slice(0, 60000); } catch (_) {} }
+            attachments = await uploadMediaFile(pm);
+            if (requestId !== S.requestSeq) return;
+            if (!attachments) { turnFileText = ''; return; } // upload failed: the draft stays in the composer
+            attachments = [attachments];
+        }
+        let imgB64 = img.data, imgMime = img.mime, reusedImage = false;
+        if (img.data) { S.sd.lastImage = { b64: img.data, mime: img.mime }; }
+        else if (mightReferToImage(text)) {
+            const li = getLastImage();
+            if (li) { imgB64 = li.b64; imgMime = li.mime; reusedImage = true; }
+        }
+
+        const umsg = { role: 'user', content: text, ts: Date.now() };
+        if (img.data) { umsg.image_b64 = img.data; umsg.image_mime = img.mime; }
+        if (attachments) umsg.attachments = attachments;
+        S.sd.msgs.push(umsg);
+        const userMsgIdx = S.sd.msgs.length - 1;
+        stickyBottom = true;
+        appendMsg(umsg, userMsgIdx, true);
+        showTyping('thinking'); // keep the indicator after the user's just-sent bubble
+        renderHistory(); updChatMeta();
+        const titleCandidate = (S.settings.autoTitle !== '0' && S.sd.title === 'New Chat') ? text : undefined;
+        const savedUser = await api('append_msg', Object.assign({ sid: S.sid, role: 'user', content: text, set_title: titleCandidate }, img.data ? { image_b64: img.data, image_mime: img.mime, image_name: img.name } : {}, attachments ? { attachments } : {}));
+        if (requestId !== S.requestSeq) return;
+        if (!savedUser || !savedUser.ok) {
+            S.sd.msgs.pop(); document.querySelector(`.msg-row[data-idx="${userMsgIdx}"]`)?.remove(); removeTyping(); renderHistory();
+            toast((savedUser && savedUser.error) || 'Message was not saved. Check server storage.', 'err'); return;
+        }
+        if (savedUser.title) { S.sd.title = savedUser.title; const ss = S.sessions.find(x => x.id === S.sid); if (ss) { ss.title = savedUser.title; ss.ts = Date.now() / 1000; } }
+        // Clear only after the server confirms the user message was durably saved.
+        // If session creation or server-only persistence fails, the draft stays in the composer.
+        if (composer && composer.value.trim() === text) { composer.value = ''; autoGrow(composer); updateComposerMode(side); }
+        clearPendingImage(side); renderHistory(); updateStorageMeter(savedUser.storage);
+        queueStorageMeterRefresh(); // update the usage meter separately from the chat request
+
+        await runAssistantTurn(text, imgB64, imgMime, reusedImage, requestId);
+    } catch (e) {
+        if (requestId === S.requestSeq && (!e || e.name !== 'AbortError')) toast((e && e.message) || 'The request could not be completed.', 'err');
+    } finally {
+        if (requestId === S.requestSeq) { S.busy = false; S.abortCtrl = null; setSB(false); removeTyping(); }
+    }
+}
+// The actual "ask the model and render its reply" half of a turn — split out
+// of sendMsg so regenerate and edit-and-resend can replay it without
+// duplicating the user's bubble (point 8).
+async function planSearch(text) {
+    try {
+        const skip = ['error', 'image_result', 'search_result', 'scrape_result', 'imgsearch_result'];
+        const hist = ((S.sd && S.sd.msgs) || []).filter(m => !skip.includes(m.type)).slice(0, -1).slice(-6).map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '').slice(0, 280) }));
+        const r = await api('plan_search', { text, history: hist, model_id: getM() && getM().id, key_id: S.activeKey, sid: S.sid, __abortable: true });
+        return (r && r.ok && r.plan) ? r.plan : null;
+    } catch (e) { if (e && e.name === 'AbortError') throw e; return null; }
+}
+let turnFileText = '';
+function generationStillCurrent(requestId) { return requestId == null || requestId === S.requestSeq; }
+async function runAssistantTurn(text, imgB64, imgMime, reusedImage, requestId) {
+    let ctx = '';
+    const lastUserMsg = [...((S.sd && S.sd.msgs) || [])].reverse().find(x => x.role === 'user');
+    const turnAtt = (lastUserMsg && Array.isArray(lastUserMsg.attachments)) ? lastUserMsg.attachments : [];
+    const turnMedia = [];
+    if (turnAtt.length) {
+        const isGemini = getM() && getM().provider === 'gemini';
+        turnAtt.forEach(a => {
+            const nm = String(a.name || 'file');
+            if ((a.kind === 'video' || a.mime === 'application/pdf') && isGemini) turnMedia.push({ file: a.file });
+            else if (a.kind === 'video') ctx += `\n\n[The user attached the video "${nm}" (saved in their Library). This model cannot watch videos — say so briefly and suggest switching to a Gemini model or describing the video.]`;
+            else if (a.mime === 'application/pdf') ctx += `\n\n[The user attached the PDF "${nm}" (saved in their Library). This model cannot read PDFs directly — say so briefly and suggest a Gemini model.]`;
+            else if (turnFileText) ctx += `\n\n[Content of the attached file "${nm}"]:\n${turnFileText}`;
+            else ctx += `\n\n[The user attached the file "${nm}" (saved in their Library). Its content cannot be read here.]`;
+        });
+        turnFileText = '';
+    }
+    if (imgB64 && !getM()?.vision) {
+        showTyping('analysing');
+        const vres = await describeImageWithFallback(imgB64, imgMime, text);
+        if (!generationStillCurrent(requestId)) return;
+        if (vres.ok) ctx += `\n\n[Image description from ${vres.modelName}]:\n${vres.text}\n`;
+        else if (reusedImage) toast(vres.note, 'warn');
+        imgB64 = null; imgMime = null; // already summarized into ctx — don't send raw image twice
+    } else if (imgB64) {
+        showTyping('analysing');
+    }
+
+    let plan = null;
+    if (S.tools.search || S.tools.imageSearch) { showTyping('thinking'); plan = await planSearch(text); if (!generationStillCurrent(requestId)) return; }
+    const webQuery = (plan && plan.web_query) || text;
+    if (S.tools.search) {
+        showTyping('thinking');
+        const sres = await api('search', { query: webQuery, exclude: collectSeenUrls(), __abortable: true });
+        if (!generationStillCurrent(requestId)) return;
+        if (sres && sres.results && sres.results.length) {
+            removeTyping();
+            const srMsg = { role: 'assistant', type: 'search_result', content: text, search_results: sres.results, ts: Date.now() };
+            S.sd.msgs.push(srMsg); appendMsg(srMsg, S.sd.msgs.length - 1);
+            const savedSearch = await api('append_msg', { sid: S.sid, role: 'assistant', type: 'search_result', content: text, search_results: sres.results });
+            if (!generationStillCurrent(requestId)) return;
+            if (!savedSearch || !savedSearch.ok) toast('Search results are visible but could not be saved to history.', 'warn');
+            ctx += `\n\n[Web search results for "${webQuery}" — use these to answer, and mention the source site names you rely on]:\n` + sres.results.slice(0, 6).map(r => `- ${r.title || ''}: ${r.snippet || ''} (${r.url || ''})`).join('\n');
+        } else {
+            toast('Web search came back empty — answering from the model\'s own knowledge instead.', 'warn');
+        }
+    }
+    if (S.tools.scrape) {
+        const urlMatch = text.match(/https?:\/\/\S+/);
+        if (urlMatch) {
+            showTyping('thinking');
+            const scr = await api('scrape', { url: urlMatch[0], sid: S.sid, __abortable: true });
+            if (!generationStillCurrent(requestId)) return;
+            if (scr && scr.text && !scr.error) {
+                removeTyping();
+                const hasCol = !!scr.scrape_id;
+                const scBase = { role: 'assistant', type: 'scrape_result', content: text, scrape_title: scr.title, scrape_source: urlMatch[0], scrape_text: hasCol ? scr.text.slice(0, 1500) : scr.text.slice(0, 20000), scrape_id: scr.scrape_id || '', scrape_stats: scr.stats || null, images: (scr.saved_images && scr.saved_images.length) ? scr.saved_images : (scr.images || []).slice(0, 6) };
+                const scMsg = Object.assign({}, scBase, { ts: Date.now() });
+                S.sd.msgs.push(scMsg); appendMsg(scMsg, S.sd.msgs.length - 1);
+                const savedScrape = await api('append_msg', Object.assign({ sid: S.sid }, scBase));
+                if (!generationStillCurrent(requestId)) return;
+                if (!savedScrape || !savedScrape.ok) toast('Scraped content is visible but could not be saved to history.', 'warn');
+                const stx = scr.stats || {};
+                ctx += `\n\n[Scraped content from ${urlMatch[0]}${scr.title ? ` — "${scr.title}"` : ''}]:\n${scr.text.slice(0, 12000)}${scr.text.length > 12000 ? '\n…(the page continues; the full text is saved in the scraped collection)' : ''}\n[The page has ${stx.links || 0} links and ${stx.images || 0} images; they are saved with this chat.]`;
+            } else {
+                toast((scr && scr.error) || 'Could not fetch that page.', 'err');
+            }
+        } else {
+            toast('Scrape is on — include a link (https://...) in your message.', 'warn');
+        }
+    }
+    if (S.tools.imageSearch) {
+        showTyping('thinking');
+        const ires = await api('img_search', { query: (plan && plan.image_query) || text, display: text, planned: !!(plan && plan.image_query), must: (plan && plan.image_must) || [], count: (plan && plan.count > 0) ? plan.count : requestedImageCount(text), exclude: collectSeenImageUrls(), sid: S.sid, __abortable: true });
+        if (!generationStillCurrent(requestId)) return;
+        if (ires && ires.images && ires.images.length) {
+            removeTyping();
+            const expectedImages = Number(ires.requested || requestedImageCount(text) || 0);
+            if (ires.warning) toast(ires.warning, 'warn');
+            else if (expectedImages > 0 && ires.images.length < expectedImages) toast(`Saved ${ires.images.length} of ${expectedImages} requested images. Some source sites may block downloads or storage may be full.`, 'warn');
+            const imMsg = { role: 'assistant', type: 'imgsearch_result', content: text, images: ires.images.slice(0, 20), ts: Date.now() };
+            S.sd.msgs.push(imMsg); appendMsg(imMsg, S.sd.msgs.length - 1);
+            if (!ires.persisted) {
+                const savedImages = await api('append_msg', { sid: S.sid, role: 'assistant', type: 'imgsearch_result', content: text, images: ires.images.slice(0, 20) });
+                if (!generationStillCurrent(requestId)) return;
+                if (!savedImages || !savedImages.ok) toast('Images were found but could not be saved to chat history.', 'warn');
+            }
+            const titles = ires.images.slice(0, 8).map(i => i.title).filter(Boolean).join('; ');
+            ctx += `\n\n[Image search for "${(plan && plan.image_query) || text}" found ${ires.images.length} images — the user can see them above. Related titles: ${titles}]`;
+        } else {
+            toast((ires && ires.warning) || 'No matching images were found. Try a more specific subject.', 'warn');
+        }
+    }
+
+    showTyping('thinking');
+    const contextN = resolveContextWindow(getM());
+    const skipTypes = ['error', 'image_result', 'search_result', 'scrape_result', 'imgsearch_result'];
+    const recent = S.sd.msgs.filter(m => !skipTypes.includes(m.type)).slice(-contextN);
+    const apiMsgs = recent.map((m, i) => {
+        const isLast = i === recent.length - 1;
+        const o = { role: m.role === 'assistant' ? 'assistant' : 'user', content: isLast && ctx ? (m.content + ctx) : m.content };
+        if (isLast && imgB64 && imgMime) { o.image_b64 = imgB64; o.image_mime = imgMime; }
+        if (isLast && turnMedia.length) o.media = turnMedia;
+        return o;
+    });
+
+    const m = getM(); const k = getKeyForModel(m);
+    if (m.provider !== 'puter' && !k) { removeTyping(); await appendErrorMsg('No API key is configured for this model yet. Ask the admin to add one.'); return; }
+
+    const useStream = (S.settings.stream !== '0') && m.provider !== 'puter';
+    const maxTok = resolveMaxTokens(m);
+    if (!generationStillCurrent(requestId)) return;
+    let result;
+    if (useStream) {
+        let bodyEl = null, rm = null, rmIdx = null;
+        try {
+            result = await callChatUnified(m, k, apiMsgs, true, tok => {
+                if (!generationStillCurrent(requestId)) return;
+                if (!rm) {
+                    removeTyping();
+                    rmIdx = S.sd.msgs.length;
+                    rm = { role: 'assistant', content: '', ts: Date.now() };
+                    S.sd.msgs.push(rm);
+                    appendMsg(rm, rmIdx);
+                    bodyEl = document.querySelector(`.msg-row[data-idx="${rmIdx}"] .mtext`);
+                }
+                rm.content += tok;
+                if (bodyEl) { bodyEl.innerHTML = mdToHtml(rm.content); scrollBottom(); }
+            }, maxTok, requestId);
+            if (!generationStillCurrent(requestId)) return;
+            if (rm) rm.content = result.content || rm.content;
+            else if (result && result.content) { removeTyping(); rmIdx = S.sd.msgs.length; rm = { role: 'assistant', content: result.content, ts: Date.now() }; S.sd.msgs.push(rm); appendMsg(rm, rmIdx); }
+            if (!rm || !rm.content) { removeTyping(); await appendErrorMsg('The model returned an empty response. Try again.'); return; }
+            rm.input_tok = result.input_tok || 0; rm.output_tok = result.output_tok || 0;
+            updateMsgTokens(rmIdx, rm.input_tok, rm.output_tok);
+            if (result.persisted === false) toast('Reply received, but the server could not save it to history.', 'warn');
+            if (getM()?.provider === 'puter') {
+                const savedPuter = await api('append_msg', { sid: S.sid, role: 'assistant', content: rm.content, input_tok: rm.input_tok, output_tok: rm.output_tok });
+                if (!savedPuter || !savedPuter.ok) toast('Reply is visible but could not be saved to history.', 'warn');
+            }
+        } catch (e) {
+            if (!generationStillCurrent(requestId)) return;
+            removeTyping();
+            if (e && e.name === 'AbortError') return;
+            if (rm && rm.content) {
+                rm.content += '\n\n[Connection interrupted. This is a partial reply.]';
+                const partialSave = await api('append_msg', { sid: S.sid, role: 'assistant', content: rm.content, type: 'partial' });
+                if (!partialSave || !partialSave.ok) toast('Partial reply could not be saved.', 'err');
+                const row = document.querySelector(`.msg-row[data-idx=\"${rmIdx}\"] .mtext`);
+                if (row) row.innerHTML = mdToHtml(rm.content);
+            } else await appendErrorMsg(e.message || 'Something went wrong.');
+        }
+    } else {
+        try {
+            result = await callChatUnified(m, k, apiMsgs, false, null, maxTok, requestId);
+            if (!generationStillCurrent(requestId)) return;
+            removeTyping();
+            if (!result || !result.content) { await appendErrorMsg('The model returned an empty response. Try again.'); return; }
+            const rmIdx = S.sd.msgs.length;
+            const rm = { role: 'assistant', content: result.content, ts: Date.now(), input_tok: result.input_tok || 0, output_tok: result.output_tok || 0 };
+            S.sd.msgs.push(rm); appendMsg(rm, rmIdx);
+            if (getM()?.provider === 'puter') {
+                const savedPuter = await api('append_msg', { sid: S.sid, role: 'assistant', content: rm.content, input_tok: rm.input_tok, output_tok: rm.output_tok });
+                if (!savedPuter || !savedPuter.ok) toast('Reply is visible but could not be saved to history.', 'warn');
+            }
+        } catch (e) {
+            if (!generationStillCurrent(requestId)) return;
+            removeTyping(); if (e && e.name === 'AbortError') return; await appendErrorMsg(e.message || 'Something went wrong.');
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- settings modal */
+let currentSTab = 'appearance';
+function hydrateSettingsUI() {
+    $('themeDark').classList.toggle('sel', (S.settings.theme || 'dark') === 'dark');
+    $('themeLight').classList.toggle('sel', S.settings.theme === 'light');
+    const curAnim = S.settings.loadingStyle || 'dots';
+    document.querySelectorAll('#animPicker .anim-opt').forEach(el => el.classList.toggle('sel', el.dataset.style === curAnim));
+    $('setSysPrompt').value = S.settings.systemPrompt || '';
+    $('setAboutMe').value = S.settings.aboutUser || '';
+    $('setTemp').value = S.settings.temperature ?? 0.7; $('tempVal').textContent = $('setTemp').value;
+    const mtok = resolveMaxTokens(getM()); $('setMaxTok').value = mtok; $('mtokVal').value = mtok;
+    const ctxN = resolveContextWindow(getM()); $('setCtx').value = ctxN; $('ctxVal').value = ctxN;
+    refreshModelHints();
+    $('setLang').value = S.settings.responseLanguage || '';
+    $('setTtsRate').value = String(ttsPlaybackRate());
+    $('ttsRateVal').textContent = ttsPlaybackRate().toFixed(2) + '×';
+    (function () {
+        const sel = $('setTtsVoice'); if (!sel) return;
+        const cat = S.ttsVoices || {}, prov = String((S.tts && S.tts.provider) || '');
+        const list = prov.indexOf('gemini') === 0 ? (cat.gemini || []) : (prov === 'browser' || !prov ? [] : (cat.openai || []));
+        const opt = v => `<option value="${E(v.n)}">${E(v.n)} · ${E(v.s)}</option>`;
+        sel.innerHTML = '<option value="">Default voice</option>' + [['F', 'Female voices'], ['M', 'Male voices'], ['N', 'Neutral']].map(([g, label]) => { const items = list.filter(v => v.g === g); return items.length ? `<optgroup label="${label}">${items.map(opt).join('')}</optgroup>` : ''; }).join('');
+        sel.value = S.settings.ttsVoice || ''; sel.disabled = !list.length;
+    })();
+    $('setChatWidth').value = clampNum(S.settings.chatWidth || 860, 600, 1400); $('chatWidthVal').textContent = $('setChatWidth').value + ' px';
+    $('setMsgFont').value = clampNum(S.settings.messageFontSize || 15, 12, 22); $('msgFontVal').textContent = $('setMsgFont').value + ' px';
+    $('setBubbleWidth').value = clampNum(S.settings.userBubbleWidth || 78, 45, 95); $('bubbleWidthVal').textContent = $('setBubbleWidth').value + '%';
+    setTglState('tglStream', S.settings.stream !== '0');
+    setTglState('tglAutoTitle', S.settings.autoTitle !== '0');
+    setTglState('tglTpm', !!S.settings.tpmEnabled);
+    rpmSetBadgeVisible(!!S.settings.tpmEnabled);
+    if (!S.settings.tpmEnabled) rpmReset();
+}
+function ttsPlaybackRate() {
+    const raw = Number(S.settings && S.settings.ttsPlaybackRate);
+    return Number.isFinite(raw) ? Math.max(0.8, Math.min(1.8, raw)) : 1.25;
+}
+function setTglState(id, on) { $(id).classList.toggle('on', !!on); }
+function toggleTgl(id) { $(id).classList.toggle('on'); }
+function openSettings(tab) { $('settingsModal').classList.add('show'); switchSTab(tab || 'appearance'); if (tab === 'usage') loadUsage(); }
+function closeSettings() { $('settingsModal').classList.remove('show'); }
+function switchSTab(tab) {
+    currentSTab = tab;
+    document.querySelectorAll('.m-tab').forEach(t => t.classList.toggle('on', t.dataset.tab === tab));
+    document.querySelectorAll('.m-pane').forEach(p => p.classList.toggle('on', p.id === 'pane-' + tab));
+    if (tab === 'controls') hydrateSettingsUI();
+    if (tab === 'usage') loadUsage();
+}
+async function saveUserSettings() {
+    const mtok = clampNum($('setMaxTok').value, 200, 200000);
+    const ctxN = clampNum($('setCtx').value, 1, 200);
+    const m = getM();
+    if (m) setModelOverride(m.id, { maxTokens: mtok, contextWindow: ctxN });
+    const settings = {
+        systemPrompt: $('setSysPrompt').value, aboutUser: $('setAboutMe').value,
+        temperature: parseFloat($('setTemp').value), maxTokens: mtok,
+        contextWindow: ctxN, responseLanguage: $('setLang').value, ttsVoice: ($('setTtsVoice') || {}).value || '',
+        ttsPlaybackRate: Math.max(0.8, Math.min(1.8, Number($('setTtsRate').value) || 1.25)),
+        stream: $('tglStream').classList.contains('on') ? '1' : '0',
+        autoTitle: $('tglAutoTitle').classList.contains('on') ? '1' : '0',
+        tpmEnabled: $('tglTpm').classList.contains('on'),
+        chatWidth: clampNum($('setChatWidth').value, 600, 1400),
+        messageFontSize: clampNum($('setMsgFont').value, 12, 22),
+        userBubbleWidth: clampNum($('setBubbleWidth').value, 45, 95),
+        webSearchEnabled: S.settings.webSearchEnabled !== false,
+        modelOverrides: S.settings.modelOverrides || {},
+    };
+    Object.assign(S.settings, settings); applyDisplaySettings();
+    rpmSetBadgeVisible(!!settings.tpmEnabled);
+    if (!settings.tpmEnabled) rpmReset();
+    settings.modelOverrides = S.settings.modelOverrides || {};
+    if (m) refreshModelHints();
+    const d = await api('save_user_settings', { settings: settings });
+    if (d && d.ok) toast('Settings saved to server', 'suc');
+    else toast((d && d.error) || 'Failed to save settings to the server. Your changes may not persist.', 'err');
+}
+let _usageMonthHtml = '', _usageMonthOpen = false, _usageHistOpen = false;
+function shiftDate(dateStr, days) {
+    const dt = new Date(dateStr + 'T00:00:00');
+    dt.setDate(dt.getDate() + days);
+    return dt.toISOString().slice(0, 10);
+}
+function fmtDateLabel(dateStr) {
+    const dt = new Date(dateStr + 'T00:00:00');
+    return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+function moneyText(value, currency) {
+    const v = Number(value || 0); const cur = String(currency || 'USD').toUpperCase();
+    const sign = cur === 'INR' ? '₹' : '$';
+    return sign + (Math.abs(v) < 0.01 && v !== 0 ? v.toFixed(6) : v.toFixed(4));
+}
+function costsText(map) {
+    if (!map || !Object.keys(map).length) return 'No priced usage';
+    return Object.entries(map).filter(([,v]) => Number(v) > 0).map(([c,v]) => moneyText(v,c)).join(' · ') || 'No priced usage';
+}
+function dayRowHtml(dateStr, label, daily) {
+    const st = daily[dateStr] || { input: 0, output: 0, calls: 0 };
+    const cost = (window.__usageCosts && window.__usageCosts[dateStr]) || {};
+    return `<div class="usage-row"><span>${E(label)}<small style="display:block;color:var(--t3);font-size:10.5px">${(st.calls || 0).toLocaleString()} requests</small></span><span style="text-align:right">In ${(st.input || 0).toLocaleString()} · Out ${(st.output || 0).toLocaleString()}<small style="display:block;color:var(--t2);font-size:10.5px">${costsText(cost)}</small></span></div>`;
+}
+function modelCostText(m) {
+    const map = m.cost_by_currency || (m.currency ? { [m.currency]: Number(m.cost || 0) } : {});
+    const listed = costsText(map);
+    if (listed !== 'No priced usage') return listed;
+    return Number(m.priced_calls || 0) > 0 ? moneyText(0, m.currency || Object.keys(map)[0] || 'USD') : 'No rate set';
+}
+function usageModelRowHtml(m) { return `<div class="usage-row"><span>${E(m.model_name || m.model_id || 'Unknown')}<small style="display:block;color:var(--t3);font-size:10.5px">${E(m.provider || '')}</small></span><span style="text-align:right">In ${(m.input || 0).toLocaleString()} · Out ${(m.output || 0).toLocaleString()}<small style="display:block;color:var(--t2);font-size:10.5px">${(m.calls || 0).toLocaleString()} calls · Est. ${modelCostText(m)}</small></span></div>`; }
+function usageKeyRowHtml(k) { return `<div class="usage-row"><span>${E(k.key_name || 'Unknown')}<small style="display:block;color:var(--t3);font-size:10.5px">${E(k.provider || '')}</small></span><span style="text-align:right">In ${(k.input || 0).toLocaleString()} · Out ${(k.output || 0).toLocaleString()}<small style="display:block;color:var(--t2);font-size:10.5px">${(k.calls || 0).toLocaleString()} calls · Est. ${modelCostText(k)}</small></span></div>`; }
+async function loadUsage() {
+    const body = $('usageBody');
+    body.innerHTML = `<div style="color:var(--t2);font-size:12.5px;text-align:center;padding:20px">Loading usage and pricing details…</div>`;
+    const d = await api('get_tokens');
+    if (!d || d.error) { body.innerHTML = `<div style="color:var(--t2);font-size:12.5px;text-align:center;padding:20px">Could not load usage.</div>`; return; }
+    const daily = d.daily || {}; const monthly = d.monthly || {};
+    window.__usageCosts = d.daily_cost || {};
+    const todayDate = d.today_date || new Date().toISOString().slice(0, 10);
+    const yesterday = shiftDate(todayDate, -1), day2 = shiftDate(todayDate, -2), monthPrefix = todayDate.slice(0, 7);
+    const shown = new Set([todayDate, yesterday, day2]);
+    const restOfMonth = Object.keys(daily).filter(dt => !shown.has(dt)).sort().reverse();
+    _usageMonthHtml = restOfMonth.length ? restOfMonth.map(dt => dayRowHtml(dt, fmtDateLabel(dt), daily)).join('') : '<div class="usage-row"><span style="color:var(--t3)">No other daily history yet</span></div>';
+    const monthRows = Object.entries(monthly).sort(([a],[b]) => b.localeCompare(a)).map(([ym, st]) => `<div class="usage-row"><span>${E(ym)}<small style="display:block;color:var(--t3);font-size:10.5px">${(st.calls || 0).toLocaleString()} requests</small></span><span style="text-align:right">In ${(st.input || 0).toLocaleString()} · Out ${(st.output || 0).toLocaleString()}<small style="display:block;color:var(--t2);font-size:10.5px">${costsText((d.monthly_cost || {})[ym] || {})}</small></span></div>`).join('');
+    const storage = d.storage || {};
+    body.innerHTML = `
+      <div class="usage-summary-grid">
+        <div class="usage-summary-card"><span>Tokens today</span><b>${((d.today?.input || 0) + (d.today?.output || 0)).toLocaleString()}</b><small>In ${(d.today?.input || 0).toLocaleString()} · Out ${(d.today?.output || 0).toLocaleString()}<br>${(d.today?.calls || 0).toLocaleString()} requests · Avg ${(d.today_avg_tokens_per_request || 0).toLocaleString()} tokens/request</small></div>
+        <div class="usage-summary-card"><span>Estimated cost today</span><b>${E(costsText(d.today_cost_by_currency || {}))}</b><small>Based on your saved model rates</small></div>
+        <div class="usage-summary-card"><span>Estimated cost this month</span><b>${E(costsText(d.month_cost_by_currency || {}))}</b><small>${E(d.month_date || monthPrefix)}</small></div>
+        <div class="usage-summary-card"><span>Data folder</span><b>${storage.usedMB || 0} / ${storage.limitMB || 1024} MB</b><small>${storage.files || 0} files · ${storage.percent || 0}% used</small><div class="storage-track"><div class="storage-fill" style="width:${Math.min(100,storage.percent || 0)}%"></div></div></div>
+      </div>
+      <div style="margin-top:16px;font-size:11.5px;color:var(--t3);line-height:1.6">Pricing is calculated separately for input and output tokens at the rates set for each model. Old usage records created before pricing was configured cannot be retroactively priced. Free or client-side models may show no cost.</div>
+      <div style="margin-top:18px;font-size:11.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.05em">By model · today</div>
+      ${(d.today_by_model || []).map(usageModelRowHtml).join('') || '<div class="usage-row"><span style="color:var(--t3)">Nothing logged yet today</span></div>'}
+      <div style="margin-top:16px;font-size:11.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.05em">By API key · today</div>
+      ${(d.today_by_key || []).map(usageKeyRowHtml).join('') || '<div class="usage-row"><span style="color:var(--t3)">Nothing logged yet today</span></div>'}
+      <div class="usage-row" style="cursor:pointer;margin-top:18px;border-top:1px solid var(--b1);padding-top:14px" onclick="toggleHistorySection()"><span>Usage history · days, months and recent requests</span><span id="histToggleArrow">${_usageHistOpen ? '▴' : '▾'}</span></div>
+      <div id="usageHistoryBody" style="display:${_usageHistOpen ? 'block' : 'none'}">
+        ${dayRowHtml(yesterday, 'Yesterday', daily)}${dayRowHtml(day2, fmtDateLabel(day2), daily)}
+        <div class="usage-row" style="cursor:pointer" onclick="toggleMonthHistory()"><span>All other daily history</span><span id="monthToggleArrow">${_usageMonthOpen ? '▴' : '▾'}</span></div>
+        <div id="monthHistoryBody" style="display:${_usageMonthOpen ? 'block' : 'none'}">${_usageMonthHtml}</div>
+        <div style="margin-top:16px;font-size:11.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.05em">Monthly totals</div>
+        ${monthRows || '<div class="usage-row"><span style="color:var(--t3)">No monthly history yet</span></div>'}
+        <div class="usage-row"><span>All-time requests</span><span>${d.total_calls || 0}</span></div>
+        <div style="margin-top:16px;font-size:11.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.05em">Models · all-time</div>
+        ${(d.by_model || []).map(usageModelRowHtml).join('') || '<div class="usage-row"><span style="color:var(--t3)">No usage yet</span></div>'}
+        <div style="margin-top:16px;font-size:11.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.05em">API keys · all-time</div>
+        ${(d.by_key || []).map(usageKeyRowHtml).join('') || '<div class="usage-row"><span style="color:var(--t3)">No usage yet</span></div>'}
+        <div style="margin-top:16px;font-size:11.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.05em">Recent requests · latest ${(d.logs || []).length} of ${(d.logs_total || (d.logs || []).length).toLocaleString()}</div>
+        ${(d.logs || []).map(l => `<div class="usage-row"><span>${E(l.model_name || l.model_id || 'Model')}<small style="display:block;color:var(--t3);font-size:10px">${E(l.provider || 'Provider')} · ${new Date((l.ts || 0) * 1000).toLocaleString()}</small></span><span style="text-align:right">In ${(l.input_tok || 0).toLocaleString()} · Out ${(l.output_tok || 0).toLocaleString()}<small style="display:block;color:var(--t2);font-size:10.5px">${((l.input_rate_per_million || 0) > 0 || (l.output_rate_per_million || 0) > 0) ? 'Est. ' + moneyText(l.cost || 0,l.currency) : 'Rate not configured'}</small></span></div>`).join('') || '<div class="usage-row"><span style="color:var(--t3)">No request logs yet</span></div>'}
+      </div>`;
+}
+
+function toggleMonthHistory() {
+    _usageMonthOpen = !_usageMonthOpen;
+    $('monthHistoryBody').style.display = _usageMonthOpen ? 'block' : 'none';
+    $('monthToggleArrow').textContent = _usageMonthOpen ? '▴' : '▾';
+}
+function toggleHistorySection() {
+    _usageHistOpen = !_usageHistOpen;
+    $('usageHistoryBody').style.display = _usageHistOpen ? 'block' : 'none';
+    $('histToggleArrow').textContent = _usageHistOpen ? '▴' : '▾';
+}
+
+/* ---------------------------------------------------------------- boot ---------------------------------------------------------------- */
+boot();
+</script>
+<script>
+/* v7.6: composer height for the glass layout + background sync of the Hybrid outbox */
+(function(){
+  var w=document.querySelector('#vc .input-wrap');
+  if(w&&window.ResizeObserver){var set=function(){var hh=Math.ceil(w.getBoundingClientRect().height);if(hh>0)document.documentElement.style.setProperty('--composer-h',hh+'px');};new ResizeObserver(set).observe(w);set();}
+  var t=null;
+  window.nxSync=function(){clearTimeout(t);t=setTimeout(function(){try{fetch(typeof BACKEND!=='undefined'?BACKEND:'/api',{method:'POST',credentials:'same-origin',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'sync'})}).catch(function(){});}catch(e){}},1200);};
+  try{if(typeof api==='function'){var o=api;api=async function(a,d){try{return await o(a,d);}finally{if(a!=='sync')window.nxSync();}};}}catch(e){}
+  document.addEventListener('visibilitychange',function(){if(document.hidden)window.nxSync();});
+  setInterval(function(){if(!document.hidden)window.nxSync();},25000);
+  window.nxSync();
+})();
+</script>
+</body>
+</html>
