@@ -321,7 +321,7 @@ fn password_pepper(store:&Store)->Result<String> {
 }
 fn password_hash(password:&str, pepper:&str)->Result<String> {
     let material=format!("{password}:{pepper}"); let salt=SaltString::generate(&mut OsRng);
-    Ok(Argon2::default().hash_password(material.as_bytes(),&salt)?.to_string())
+    Ok(Argon2::default().hash_password(material.as_bytes(),&salt).map_err(|e|anyhow!("Argon2 password hashing failed: {e}"))?.to_string())
 }
 fn password_verify(password:&str, pepper:&str, hash:&str)->bool {
     let material=format!("{password}:{pepper}");
