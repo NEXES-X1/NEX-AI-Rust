@@ -2494,6 +2494,10 @@ async function callBackendStream(m, k, apiMsgs, onToken, maxTok) {
             if (p.done) { usage = { in: p.in || 0, out: p.out || 0 }; completed = true; persisted = (typeof p.persisted === 'boolean') ? p.persisted : null; }
         }
     }
+    if (buf.trim().startsWith('data:')) {
+        const raw=buf.trim().slice(5).trim();
+        if (raw && raw !== '[DONE]') { try { const p=JSON.parse(raw); if(p.t){full+=p.t;onToken&&onToken(p.t);} if(p.error)gotError=p.error; if(p.done){usage={in:p.in||0,out:p.out||0};completed=true;persisted=typeof p.persisted==='boolean'?p.persisted:null;} } catch(_){} }
+    }
     if (!completed) throw new Error(gotError || (full ? 'The stream ended before the reply was completed.' : 'The server ended the stream without a reply. Please try again.'));
     // Providers can emit a moderation/safety warning and still send a final done
     // event with useful text. Treat that as a completed reply, not a transport
@@ -3044,7 +3048,7 @@ async function runAssistantTurn(text, imgB64, imgMime, reusedImage, requestId) {
                 if (bodyEl) { bodyEl.innerHTML = mdToHtml(rm.content); scrollBottom(); }
             }, maxTok, requestId);
             if (!generationStillCurrent(requestId)) return;
-            if (rm) rm.content = result.content || rm.content;
+            if (result && result.warning && !result.content && !rm?.content) throw new Error(result.warning);\n            if (rm) rm.content = result.content || rm.content;
             else if (result && result.content) { removeTyping(); rmIdx = S.sd.msgs.length; rm = { role: 'assistant', content: result.content, ts: Date.now() }; S.sd.msgs.push(rm); appendMsg(rm, rmIdx); }
             if (!rm || !rm.content) { removeTyping(); await appendErrorMsg('The model returned an empty response. Try again.'); return; }
             rm.input_tok = result.input_tok || 0; rm.output_tok = result.output_tok || 0;
